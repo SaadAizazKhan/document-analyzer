@@ -43,9 +43,11 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
 
   if (isMultiMonth && analysis.managementSummaryRows && analysis.managementSummaryRows.length > 0) {
     execRows.push(
-      ['Assigned Doctors', 'Required Visits (A+B)', 'Assigned Completed', 'Visit Gap', 'Fully Compliant Doctors', 'Doctors Below Target', 'Pending Doctor-Months'],
+      ['Assigned Doctors', 'Doctors Met', 'Doctors Pending (Untouched)', 'Required Visits (A+B)', 'Assigned Completed', 'Visit Gap', 'Fully Compliant Doctors', 'Doctors Below Target', 'Pending Doctor-Months'],
       [
         analysis.overallSummary.totalAssigned,
+        analysis.overallSummary.totalDrsMet,
+        analysis.overallSummary.totalPendingDrs,
         analysis.overallSummary.totalRequiredVisits || 0,
         analysis.overallSummary.totalVisitsDone,
         analysis.overallSummary.totalVisitShortfall ? `-${analysis.overallSummary.totalVisitShortfall}` : 0,
@@ -60,6 +62,7 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
         'Visit Rule',
         'Total Doctors',
         'Unique Doctors Visited',
+        'Pending Doctors (Untouched)',
         'Fully Compliant',
         'Doctors Below Target',
         'Visits Required',
@@ -76,6 +79,7 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
         row.visitRule,
         row.totalDoctors,
         row.uniqueDoctorsVisited,
+        row.pendingDoctors,
         row.fullyCompliant,
         row.doctorsBelowTarget,
         row.visitsRequired,
@@ -441,6 +445,7 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
       'Hospital',
       'City',
       'Category',
+      'Coverage Status',
       'Required Visits',
       'Actual Visits',
       'Visit Shortfall',
@@ -452,28 +457,30 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
 
     const pendingRows: (string | number)[][] = [pendingHeaders];
 
-    analysis.sixMonthRecords
-      .filter(r => r.monthsPending > 0)
-      .forEach(r => {
-        const doc = r.doctor;
-        const reason = r.totalVisits === 0
-          ? 'Zero visits completed across the multi-month period'
-          : `Missed targets in ${r.monthsPending} of ${numMonths} months (${r.visitShortfall} visits short)`;
+    // Sheet 4 strictly contains Pending Doctors (Untouched accounts with 0 visits)
+    const sortedRecords = [...analysis.sixMonthRecords.filter(r => r.totalVisits === 0)]
+      .sort((a, b) => a.doctor.rawName.localeCompare(b.doctor.rawName));
 
-        pendingRows.push([
-          doc.rawName,
-          doc.hospital,
-          doc.city,
-          doc.category,
-          r.requiredVisits,
-          r.totalVisits,
-          `-${r.visitShortfall}`,
-          r.monthsPending,
-          r.monthsAchieved,
-          r.overallEvaluation,
-          reason,
-        ]);
-      });
+    sortedRecords.forEach(r => {
+      const doc = r.doctor;
+      const coverageStatus = 'Untouched (0 Visits)';
+      const reason = 'Zero visits completed across the multi-month period (Untouched Doctor)';
+
+      pendingRows.push([
+        doc.rawName,
+        doc.hospital,
+        doc.city,
+        doc.category,
+        coverageStatus,
+        r.requiredVisits,
+        r.totalVisits,
+        `-${r.visitShortfall}`,
+        r.monthsPending,
+        r.monthsAchieved,
+        r.overallEvaluation,
+        reason,
+      ]);
+    });
 
     const wsPending = XLSX.utils.aoa_to_sheet(pendingRows);
     wsPending['!cols'] = calculateAutoWidths(pendingRows);
@@ -486,6 +493,7 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
       'City',
       'Category',
       'Month',
+      'Coverage Status',
       'Required Visits',
       'Actual Visits',
       'Pending Visits',
@@ -495,28 +503,30 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
 
     const pendingRows: (string | number)[][] = [pendingHeaders];
 
-    analysis.doctorRecords
-      .filter(r => r.targetStatus === 'Pending')
-      .forEach(r => {
-        const doc = r.doctor;
-        const pendingVisits = Math.max(0, r.requiredVisits - r.actualVisits);
-        const reason = r.actualVisits === 0
-          ? 'Zero visits completed in reporting period'
-          : `Only ${r.actualVisits}/${r.requiredVisits} visit completed; monthly target not achieved`;
+    // Sheet 4 strictly contains Pending Doctors (Untouched accounts with 0 visits)
+    const sortedDocRecords = [...analysis.doctorRecords.filter(r => r.actualVisits === 0)]
+      .sort((a, b) => a.doctor.rawName.localeCompare(b.doctor.rawName));
 
-        pendingRows.push([
-          doc.rawName,
-          doc.hospital,
-          doc.city,
-          doc.category,
-          r.month,
-          r.requiredVisits,
-          r.actualVisits,
-          pendingVisits,
-          r.visitDatesFormatted.join(', ') || 'None',
-          reason,
-        ]);
-      });
+    sortedDocRecords.forEach(r => {
+      const doc = r.doctor;
+      const pendingVisits = r.requiredVisits;
+      const coverageStatus = 'Untouched (0 Visits)';
+      const reason = 'Zero visits completed in reporting period (Untouched Doctor)';
+
+      pendingRows.push([
+        doc.rawName,
+        doc.hospital,
+        doc.city,
+        doc.category,
+        r.month,
+        coverageStatus,
+        r.requiredVisits,
+        0,
+        pendingVisits,
+        '—',
+        reason,
+      ]);
+    });
 
     const wsPending = XLSX.utils.aoa_to_sheet(pendingRows);
     wsPending['!cols'] = calculateAutoWidths(pendingRows);

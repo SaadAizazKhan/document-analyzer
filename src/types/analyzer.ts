@@ -268,6 +268,7 @@ export interface ManagementSummaryRow {
   visitRule: string;
   totalDoctors: number | '—';
   uniqueDoctorsVisited: number;
+  pendingDoctors: number | '—';
   fullyCompliant: number | '—';
   doctorsBelowTarget: number | '—';
   visitsRequired: number;

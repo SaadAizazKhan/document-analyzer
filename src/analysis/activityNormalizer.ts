@@ -7,21 +7,44 @@ import { parseExcelDate } from '../utils/dateUtils';
 export function splitMultipleDoctors(text: string): string[] {
   if (!text || !text.trim()) return [];
 
-  const trimmed = text.trim();
+  let trimmed = text.trim();
 
-  // If text contains multiple doctor markers or standard delimiters
-  // Split on commas, semicolons, '&', 'and', '+'
-  const parts = trimmed.split(/,|\band\b|&|\+/i);
+  // Normalize typo '!.' or '1 ' to '1. '
+  trimmed = trimmed.replace(/^!\.\s*/, '1. ');
+
+  // Split multiple doctor mentions concatenated without commas like "Dr. Jainendra Jain Dr. Omeshwar"
+  trimmed = trimmed.replace(/(?<=[a-zA-Z\)])\s+(?=(?:DR\.?|DOCTOR)\b)/gi, ', ');
+
+  // If text contains numbered markers like "1. Name 2. Name" or "1.Name 2.Name" or "1) Name 2) Name"
+  if (/(?:^|\s|\))\d+[\.\)]\s*/i.test(trimmed)) {
+    // Split by numbered list delimiters (e.g., " 2. ", " 3. ", "2.", "3.")
+    const parts = trimmed.split(/(?:^|\s+)\d+[\.\)]\s*|(?<=[^\d\s])\s*\d+[\.\)]\s*/).filter(Boolean);
+    if (parts.length > 0) {
+      const results: string[] = [];
+      for (const part of parts) {
+        // Also split by commas/and/& within numbered sections if present
+        const sub = part.split(/[,;&]|\band\b|\+/i);
+        for (const s of sub) {
+          const clean = s.trim().replace(/^[-–—\d\.\)!]\s*/, '').trim();
+          if (clean.length > 1) results.push(clean);
+        }
+      }
+      if (results.length > 0) return results;
+    }
+  }
+
+  // Standard delimiters: commas, semicolons, '&', 'and', '+'
+  const parts = trimmed.split(/[,;&]|\band\b|\+/i);
 
   const results: string[] = [];
   for (const part of parts) {
-    const clean = part.trim().replace(/^[-–—]\s*/, '').trim();
+    const clean = part.trim().replace(/^[-–—\d\.\)!]\s*/, '').trim();
     if (clean.length > 1) {
       results.push(clean);
     }
   }
 
-  return results.length > 0 ? results : [trimmed];
+  return results.length > 0 ? results : [trimmed.replace(/^[-–—\d\.\)!]\s*/, '').trim()];
 }
 
 /**
@@ -72,16 +95,35 @@ function extractMeetingNumber(text: string): number | undefined {
 }
 
 /**
- * Normalizes raw sheet rows (handling Format A Flat, Format B Meetings, and Format C Dr's Met) into unified NormalizedActivity[]
+ * Normalizes raw sheet rows (handling Format A Flat, Format B Meetings, Format C Dr's Met, and any banner rows) into unified NormalizedActivity[]
  */
 export function normalizeDailyActivities(
   rows: any[][],
   headers: string[],
-  sourceFileName: string = 'Daily Report'
+  sourceFileName: string = 'Daily Report',
+  startDataRowIndex: number = 1
 ): NormalizedActivity[] {
-  if (!rows || rows.length <= 1) return [];
+  if (!rows || rows.length === 0) return [];
 
-  // Map header column indices
+  // If passed headers don't have doctor/customer column, scan first 15 rows to find the true header row
+  let activeHeaders = headers;
+  let dataStartRow = startDataRowIndex;
+
+  const hasDocInPassed = headers.some(h => /customer|doctor|dr'?s?\s*met|physician|client/i.test(String(h || '')));
+  if (!hasDocInPassed) {
+    for (let r = 0; r < Math.min(15, rows.length); r++) {
+      const candidateRow = (rows[r] || []).map((h: any) => String(h || '').trim());
+      const hasDoc = candidateRow.some(h => /customer|doctor|dr'?s?\s*met|physician|client/i.test(h));
+      const hasDateOrCity = candidateRow.some(h => /date|month|town|city|station|hospital/i.test(h));
+      if (hasDoc || (hasDateOrCity && candidateRow.filter(Boolean).length >= 4)) {
+        activeHeaders = candidateRow;
+        dataStartRow = r + 1;
+        break;
+      }
+    }
+  }
+
+  // Map header column indices with expanded synonyms
   let colDate = -1;
   let colDay = -1;
   let colCity = -1;
@@ -94,27 +136,27 @@ export function normalizeDailyActivities(
   let colSupport = -1;
   let colCampaign = -1;
 
-  headers.forEach((h, idx) => {
+  activeHeaders.forEach((h, idx) => {
     const lower = String(h || '').trim().toLowerCase();
-    if ((/month|date/i.test(lower) || idx === 0) && colDate === -1) colDate = idx;
-    else if (/^day$/i.test(lower)) colDay = idx;
-    else if (/^(city|town|station)$/i.test(lower)) colCity = idx;
-    else if (/joint/i.test(lower)) colJoint = idx;
-    else if (/name(\s+of)?(\s+the)?\s*customer|doctor|dr'?s?\s*met/i.test(lower)) colCustomer = idx;
-    else if (/hospital/i.test(lower)) colHospital = idx;
-    else if (/product|product\s*discussed/i.test(lower) && colProduct === -1) colProduct = idx;
-    else if (/outcome|mktg\s*commitment|marketing\s*commitment/i.test(lower)) colOutcome = idx;
-    else if (/remark|other\s*commitment/i.test(lower)) colRemarks = idx;
-    else if (/support|next\s*visit\s*objective|objective/i.test(lower) && colSupport === -1) colSupport = idx;
+    if ((/month|date|call\s*date|visit\s*date/i.test(lower) || idx === 0) && colDate === -1) colDate = idx;
+    else if (/^(day|weekday)$/i.test(lower)) colDay = idx;
+    else if (/^(city|town|station|hq|headquarter|location|place|territory|area)$/i.test(lower)) colCity = idx;
+    else if (/joint|accompanied|worked\s*with|manager/i.test(lower)) colJoint = idx;
+    else if (/name(\s+of)?(\s+the)?\s*customer|doctor|dr'?s?\s*met|customer\s*name|client|contact|physician|^dr\b|consultant/i.test(lower)) colCustomer = idx;
+    else if (/hospital|clinic|institution|workplace|dispensary|nursing\s*home/i.test(lower)) colHospital = idx;
+    else if (/product|product\s*discussed|brand|brand\s*discussed|item/i.test(lower) && colProduct === -1) colProduct = idx;
+    else if (/outcome|mktg\s*commitment|marketing\s*commitment|commitment|call\s*objective|feedback|status/i.test(lower)) colOutcome = idx;
+    else if (/remark|other\s*commitment|notes?|comments?/i.test(lower)) colRemarks = idx;
+    else if (/support|next\s*visit\s*objective|objective|action\s*plan/i.test(lower) && colSupport === -1) colSupport = idx;
     else if (/campaign/i.test(lower)) colCampaign = idx;
   });
 
   // Fallback if colCustomer not matched
   if (colCustomer === -1) {
-    colCustomer = headers.findIndex((_, idx) => idx === 4);
+    colCustomer = activeHeaders.findIndex((_, idx) => idx === 4);
   }
   if (colHospital === -1) {
-    colHospital = headers.findIndex((_, idx) => idx === 5);
+    colHospital = activeHeaders.findIndex((_, idx) => idx === 5);
   }
 
   const activities: NormalizedActivity[] = [];
@@ -126,7 +168,24 @@ export function normalizeDailyActivities(
   let currentCity: string = '';
   let currentJoint: string = '';
 
-  for (let r = 1; r < rows.length; r++) {
+  // Detect target month from file or sheet name (4=Apr, 5=May, 6=Jun, 7=Jul, 8=Aug, 9=Sep)
+  const combinedName = sourceFileName.toLowerCase();
+  let targetMonthNum = -1;
+  const isMultiMonthName = /(?:apr|may|jun|jul|aug|sep|oct|nov|dec).*(?:apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(combinedName) ||
+    /quarter|half|annual|multi|tracker|daily\s*report/i.test(combinedName);
+
+  if (!isMultiMonthName) {
+    if (/apr/i.test(combinedName)) targetMonthNum = 4;
+    else if (/may/i.test(combinedName)) targetMonthNum = 5;
+    else if (/jun/i.test(combinedName)) targetMonthNum = 6;
+    else if (/jul/i.test(combinedName)) targetMonthNum = 7;
+    else if (/aug/i.test(combinedName)) targetMonthNum = 8;
+    else if (/sep/i.test(combinedName)) targetMonthNum = 9;
+  }
+
+  let activeSequentialMonth: number = targetMonthNum !== -1 ? targetMonthNum : 4;
+
+  for (let r = dataStartRow; r < rows.length; r++) {
     const row = rows[r];
     if (!row || row.length === 0) continue;
 
@@ -135,17 +194,132 @@ export function normalizeDailyActivities(
 
     const isMeetingRow = /meeting\s*[-–—]?\s*\d+/i.test(cell0Str);
 
-    // Check if cell0 is a date
-    const { date, dateStr } = parseExcelDate(cell0);
+    // 1. Check if cell0 or row represents a month transition/header in a multi-month sheet (e.g. 'April', 'May', 'June', etc.)
+    const monthHeaderMatch = cell0Str.match(/^(?:month[:\s]*)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*\d{2,4})?$/i);
+    if (monthHeaderMatch) {
+      const mStr = monthHeaderMatch[1].toLowerCase();
+      if (/jan/i.test(mStr)) activeSequentialMonth = 1;
+      else if (/feb/i.test(mStr)) activeSequentialMonth = 2;
+      else if (/mar/i.test(mStr)) activeSequentialMonth = 3;
+      else if (/apr/i.test(mStr)) activeSequentialMonth = 4;
+      else if (/may/i.test(mStr)) activeSequentialMonth = 5;
+      else if (/jun/i.test(mStr)) activeSequentialMonth = 6;
+      else if (/jul/i.test(mStr)) activeSequentialMonth = 7;
+      else if (/aug/i.test(mStr)) activeSequentialMonth = 8;
+      else if (/sep/i.test(mStr)) activeSequentialMonth = 9;
+      else if (/oct/i.test(mStr)) activeSequentialMonth = 10;
+      else if (/nov/i.test(mStr)) activeSequentialMonth = 11;
+      else if (/dec/i.test(mStr)) activeSequentialMonth = 12;
+
+      // Reset propagation trackers for new month
+      currentDate = '';
+      currentParsedDate = null;
+      currentDay = '';
+      currentCity = '';
+      currentJoint = '';
+      continue;
+    }
+
+    // 2. Skip embedded/repeated table headers (e.g. 'Name of the customer / Admin/others', 'Hospital Name', etc.)
+    const checkCust = colCustomer !== -1 && row[colCustomer] ? String(row[colCustomer]).trim().toLowerCase() : '';
+    if (checkCust.includes('name of the customer') || checkCust.includes('customer / admin') || checkCust.includes("dr's met")) {
+      continue;
+    }
+
+    // Check if cell0 is a date (or row[1] if cell0 is blank)
+    let rawDateVal = cell0;
+    let { date, dateStr } = parseExcelDate(rawDateVal);
+    let dateColUsed = colDate !== -1 ? colDate : 0;
+
+    if (date === null && !isMeetingRow && row[1] !== undefined && row[1] !== null) {
+      const parsed1 = parseExcelDate(row[1]);
+      if (parsed1.date !== null) {
+        date = parsed1.date;
+        dateStr = parsed1.dateStr;
+        dateColUsed = 1;
+      }
+    }
+
     const hasValidDateInCell0 = date !== null && !isMeetingRow;
 
     if (hasValidDateInCell0) {
-      currentDate = dateStr;
-      currentParsedDate = date;
-      if (colDay !== -1 && row[colDay]) currentDay = String(row[colDay]).trim();
-      if (colCity !== -1 && row[colCity]) currentCity = String(row[colCity]).trim();
+      let finalDate = date;
+      let finalDateStr = dateStr;
+
+      // Clamp year 2025 to 2026 if file context is 2026 (e.g. June 26 file with single typo 2025-06-04)
+      if (finalDate && finalDate.getFullYear() === 2025 && /26|2026/i.test(sourceFileName)) {
+        finalDate = new Date(2026, finalDate.getMonth(), finalDate.getDate());
+        finalDateStr = `2026-${String(finalDate.getMonth() + 1).padStart(2, '0')}-${String(finalDate.getDate()).padStart(2, '0')}`;
+      }
+
+      // Check if Date object represents a 1st-of-month marker (e.g. 2001-05-01, 2001-06-01, 2026-04-01)
+      if (finalDate && finalDate.getDate() === 1 && finalDate.getMonth() + 1 >= 1 && finalDate.getMonth() + 1 <= 12) {
+        activeSequentialMonth = finalDate.getMonth() + 1;
+        finalDate = new Date(2026, activeSequentialMonth - 1, 1);
+        finalDateStr = `2026-${String(activeSequentialMonth).padStart(2, '0')}-01`;
+      }
+
+      // Handle Excel US locale date inversion across multi-month and single-month sheets:
+      // In Indian pharma reports, days 1-12 entered as DD/M/2026 are parsed by US Excel with day as month (4, 5, 6, 7, 8, 9)
+      if (finalDate && finalDate.getFullYear() === 2026) {
+        const dNum = finalDate.getDate();
+        const mNum = finalDate.getMonth() + 1;
+
+        if (mNum === activeSequentialMonth) {
+          // Date is already in the active sequential month (e.g. July 8 with mNum=7, dNum=8) - keep as is!
+        } else if (dNum === activeSequentialMonth && mNum <= 12 && mNum !== activeSequentialMonth) {
+          // Excel US date inversion (e.g. July 10 entered as 10/07 parsed as Oct 7 with mNum=10, dNum=7)
+          finalDate = new Date(2026, activeSequentialMonth - 1, mNum);
+          finalDateStr = `2026-${String(activeSequentialMonth).padStart(2, '0')}-${String(mNum).padStart(2, '0')}`;
+        } else if (targetMonthNum === -1 && dNum >= 4 && dNum <= 9 && dNum >= activeSequentialMonth && mNum <= 12 && mNum < activeSequentialMonth) {
+          activeSequentialMonth = dNum;
+          finalDate = new Date(2026, activeSequentialMonth - 1, mNum);
+          finalDateStr = `2026-${String(activeSequentialMonth).padStart(2, '0')}-${String(mNum).padStart(2, '0')}`;
+        } else if (targetMonthNum !== -1) {
+          // In single month files:
+          if (dNum === targetMonthNum && mNum <= 12 && mNum !== targetMonthNum) {
+            finalDate = new Date(2026, targetMonthNum - 1, mNum);
+            finalDateStr = `2026-${String(targetMonthNum).padStart(2, '0')}-${String(mNum).padStart(2, '0')}`;
+          } else if (mNum !== targetMonthNum) {
+            finalDate = new Date(2026, targetMonthNum - 1, dNum);
+            finalDateStr = `2026-${String(targetMonthNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+          }
+        } else if (mNum >= 4 && mNum <= 9) {
+          activeSequentialMonth = mNum;
+        }
+      }
+
+      currentDate = finalDateStr;
+      currentParsedDate = finalDate;
+      if (dateColUsed === 1 && row[2]) {
+        currentDay = String(row[2]).trim();
+        if (row[3]) currentCity = String(row[3]).trim();
+      } else {
+        if (colDay !== -1 && row[colDay]) currentDay = String(row[colDay]).trim();
+        if (colCity !== -1 && row[colCity]) currentCity = String(row[colCity]).trim();
+      }
       if (colJoint !== -1 && row[colJoint]) currentJoint = String(row[colJoint]).trim();
+    } else if (cell0Str && !isMeetingRow) {
+      // Check if cell0 is a numeric day number (1, 2, ... 31) in a multi-month sheet
+      const numDayMatch = cell0Str.match(/^(\d{1,2})$/);
+      if (numDayMatch) {
+        const dayNum = parseInt(numDayMatch[1], 10);
+        if (dayNum >= 1 && dayNum <= 31) {
+          const finalDate = new Date(2026, activeSequentialMonth - 1, dayNum);
+          const finalDateStr = `2026-${String(activeSequentialMonth).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+          currentDate = finalDateStr;
+          currentParsedDate = finalDate;
+          if (colDay !== -1 && row[colDay]) currentDay = String(row[colDay]).trim();
+          if (colCity !== -1 && row[colCity]) currentCity = String(row[colCity]).trim();
+          if (colJoint !== -1 && row[colJoint]) currentJoint = String(row[colJoint]).trim();
+        }
+      }
     }
+
+    // Update propagation trackers whenever row provides a non-empty value
+    if (colCity !== -1 && row[colCity]) currentCity = String(row[colCity]).trim();
+    if (colDay !== -1 && row[colDay]) currentDay = String(row[colDay]).trim();
+    if (colJoint !== -1 && row[colJoint]) currentJoint = String(row[colJoint]).trim();
 
     // Row-level overrides
     const rowCity = colCity !== -1 && row[colCity] ? String(row[colCity]).trim() : currentCity;

@@ -453,7 +453,7 @@ export function calculateSixMonthDoctorMatrix(
     } else {
       if (monthsPending === 0) {
         overallEvaluation = 'Fully Compliant';
-      } else if (monthsAchieved > 0) {
+      } else if (totalVisits > 0) {
         overallEvaluation = 'Partially Compliant';
       } else {
         overallEvaluation = 'Pending';

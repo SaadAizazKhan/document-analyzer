@@ -64,14 +64,14 @@ export function calculateCategorySummaries(
         fovRule = '15 Days Rule (Target: 2 visits)';
         totalRequiredVisits = assignedDoctors * numMonths * 2;
         drsWithPendingMonths = catSixRecords.filter(r => r.monthsPending > 0).length;
-        pendingDrs = drsWithPendingMonths;
+        pendingDrs = catSixRecords.filter(r => r.totalVisits === 0).length;
         pendingDoctorMonths = catSixRecords.reduce((acc, r) => acc + r.monthsPending, 0);
         totalDoctorMonthSlots = assignedDoctors * numMonths;
       } else if (category === 'B') {
         fovRule = '30 Days Rule (Target: 1 visit)';
         totalRequiredVisits = assignedDoctors * numMonths * 1;
         drsWithPendingMonths = catSixRecords.filter(r => r.monthsPending > 0).length;
-        pendingDrs = drsWithPendingMonths;
+        pendingDrs = catSixRecords.filter(r => r.totalVisits === 0).length;
         pendingDoctorMonths = catSixRecords.reduce((acc, r) => acc + r.monthsPending, 0);
         totalDoctorMonthSlots = assignedDoctors * numMonths;
       } else {
@@ -134,7 +134,7 @@ export function calculateCategorySummaries(
     const drsMet = catRecords.filter(r => r.visitCount > 0).length;
     const totalVisitsDone = catRecords.reduce((acc, r) => acc + r.visitCount, 0);
     const repeatedDrs = catRecords.filter(r => r.visitCount > 1).length;
-    const pendingDrs = catRecords.filter(r => r.targetStatus === 'Pending').length;
+    const pendingDrs = catRecords.filter(r => r.visitCount === 0).length;
 
     const uniqueCoveragePct = assignedDoctors > 0 ? (drsMet / assignedDoctors) * 100 : 0;
 
@@ -342,6 +342,7 @@ export function calculateSixMonthManagementSummary(
   // --- Class A ---
   const aTotal = aRecords.length;
   const aUniqueVisited = aRecords.filter(r => r.totalVisits > 0).length;
+  const aPending = aTotal - aUniqueVisited;
   const aFullyCompliant = aRecords.filter(r => r.overallEvaluation === 'Fully Compliant').length;
   const aBelowTarget = aTotal - aFullyCompliant;
   const aRequired = aTotal * numMonths * 2;
@@ -359,6 +360,7 @@ export function calculateSixMonthManagementSummary(
     visitRule: '2 Visits / Month (15-Day Frequency)',
     totalDoctors: aTotal,
     uniqueDoctorsVisited: aUniqueVisited,
+    pendingDoctors: aPending,
     fullyCompliant: aFullyCompliant,
     doctorsBelowTarget: aBelowTarget,
     visitsRequired: aRequired,
@@ -373,6 +375,7 @@ export function calculateSixMonthManagementSummary(
   // --- Class B ---
   const bTotal = bRecords.length;
   const bUniqueVisited = bRecords.filter(r => r.totalVisits > 0).length;
+  const bPending = bTotal - bUniqueVisited;
   const bFullyCompliant = bRecords.filter(r => r.overallEvaluation === 'Fully Compliant').length;
   const bBelowTarget = bTotal - bFullyCompliant;
   const bRequired = bTotal * numMonths * 1;
@@ -390,6 +393,7 @@ export function calculateSixMonthManagementSummary(
     visitRule: '1 Visit / Month (30-Day Frequency)',
     totalDoctors: bTotal,
     uniqueDoctorsVisited: bUniqueVisited,
+    pendingDoctors: bPending,
     fullyCompliant: bFullyCompliant,
     doctorsBelowTarget: bBelowTarget,
     visitsRequired: bRequired,
@@ -404,6 +408,7 @@ export function calculateSixMonthManagementSummary(
   // --- Class C ---
   const cTotal = cRecords.length;
   const cUniqueVisited = cRecords.filter(r => r.totalVisits > 0).length;
+  const cPending = cTotal - cUniqueVisited;
   const cFullyCompliant = cRecords.filter(r => r.totalVisits > 0).length;
   const cBelowTarget = cTotal - cFullyCompliant;
   const cRequired = 0; // 45-day rotational coverage policy (not monthly target)
@@ -420,6 +425,7 @@ export function calculateSixMonthManagementSummary(
     visitRule: '45-Day Rotational Coverage',
     totalDoctors: cTotal,
     uniqueDoctorsVisited: cUniqueVisited,
+    pendingDoctors: cPending,
     fullyCompliant: cFullyCompliant,
     doctorsBelowTarget: cBelowTarget,
     visitsRequired: cRequired,
@@ -434,6 +440,7 @@ export function calculateSixMonthManagementSummary(
   // --- Total Assigned List (A + B + C) ---
   const totalAssignedDoctors = aTotal + bTotal + cTotal;
   const totalUniqueVisited = aUniqueVisited + bUniqueVisited + cUniqueVisited;
+  const totalPending = aPending + bPending + cPending;
   const totalFullyCompliant = aFullyCompliant + bFullyCompliant + cFullyCompliant;
   const totalBelowTarget = aBelowTarget + bBelowTarget + cBelowTarget;
   const totalAssignedRequired = aRequired + bRequired + cRequired;
@@ -454,6 +461,7 @@ export function calculateSixMonthManagementSummary(
     visitRule: 'Standard Policy',
     totalDoctors: totalAssignedDoctors,
     uniqueDoctorsVisited: totalUniqueVisited,
+    pendingDoctors: totalPending,
     fullyCompliant: totalFullyCompliant,
     doctorsBelowTarget: totalBelowTarget,
     visitsRequired: totalAssignedRequired,
@@ -477,6 +485,7 @@ export function calculateSixMonthManagementSummary(
     visitRule: 'As Needed (Non-List)',
     totalDoctors: '—',
     uniqueDoctorsVisited: unlistedUniqueNames,
+    pendingDoctors: '—',
     fullyCompliant: '—',
     doctorsBelowTarget: '—',
     visitsRequired: 0,

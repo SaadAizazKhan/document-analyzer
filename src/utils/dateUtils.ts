@@ -56,13 +56,67 @@ export function parseExcelDate(val: any): { date: Date | null; dateStr: string }
     return { date, dateStr: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
   }
 
-  const slashMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  const slashMatch = str.match(/^(\d{1,2})[-/._\s]+(\d{1,2})[-/._\s]+(\d{2,4})$/);
   if (slashMatch) {
-    const m = parseInt(slashMatch[1], 10);
-    const d = parseInt(slashMatch[2], 10);
-    const y = parseInt(slashMatch[3], 10);
-    const date = new Date(y, m - 1, d);
-    return { date, dateStr: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
+    const p1 = parseInt(slashMatch[1], 10);
+    const p2 = parseInt(slashMatch[2], 10);
+    let y = parseInt(slashMatch[3], 10);
+    if (y < 100) y += 2000;
+    if (y === 2027) y = 2026;
+
+    let d = p1;
+    let m = p2;
+
+    if (p1 <= 12 && p2 > 12) {
+      // Explicit MM/DD/YYYY (e.g. 05/24/2026 where day is 24)
+      m = p1;
+      d = p2;
+    } else {
+      // Standard Indian pharma format: DD/MM/YYYY (e.g. 01/04/2026 or 12/09/2026)
+      d = p1;
+      m = p2;
+    }
+
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const date = new Date(y, m - 1, d);
+      return { date, dateStr: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
+    }
+  }
+
+  // Handle typo strings like "4/42026" (missing slash before year) or "28/5/52026" (extra digit before year)
+  const typoSlashMatch = str.match(/^(\d{1,2})[-/._\s]+(\d{1,2})[-/._\s]*\d?(202[67])$/);
+  if (typoSlashMatch) {
+    const d = parseInt(typoSlashMatch[1], 10);
+    const m = parseInt(typoSlashMatch[2], 10);
+    const y = 2026;
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const date = new Date(y, m - 1, d);
+      return { date, dateStr: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
+    }
+  }
+
+  // Handle typo strings like "10-06026" or "14-06026" (missing hyphen between month and year)
+  const fusedMatch = str.match(/^(\d{1,2})[-/._\s]+0?([1-9]|1[0-2])0?(20?26|026|226)$/);
+  if (fusedMatch) {
+    const d = parseInt(fusedMatch[1], 10);
+    const m = parseInt(fusedMatch[2], 10);
+    const y = 2026;
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const date = new Date(y, m - 1, d);
+      return { date, dateStr: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
+    }
+  }
+
+  // Handle typo year like "28-06-226" or "28-06-026"
+  const typoYearMatch = str.match(/^(\d{1,2})[-/._\s]+(\d{1,2})[-/._\s]+(226|026)$/);
+  if (typoYearMatch) {
+    const d = parseInt(typoYearMatch[1], 10);
+    const m = parseInt(typoYearMatch[2], 10);
+    const y = 2026;
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const date = new Date(y, m - 1, d);
+      return { date, dateStr: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
+    }
   }
 
   const parsedTimestamp = Date.parse(str);

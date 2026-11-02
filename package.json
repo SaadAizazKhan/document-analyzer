@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "validate": "tsx scripts/validateEmployeeData.ts",
+    "batch": "tsx scripts/batchAnalyzeEmployees.ts",
     "test": "tsx src/tests/testSection55Rules.ts && tsx src/tests/testDailyReportFormats.ts && tsx src/tests/verifyRealData.ts",
     "test:engine": "tsx src/tests/verifyRealData.ts"
   },

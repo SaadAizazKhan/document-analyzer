@@ -132,25 +132,57 @@ export function matchDoctorCandidateName(
       reason: 'Exact normalized doctor name match',
     };
   } else if (exactNameMatches.length > 1) {
-    // Disambiguate by Hospital or City
-    const withHosp = exactNameMatches.filter(d => normalizeHospitalName(d.hospital) === dailyHosp);
+    // Disambiguate by Hospital (supports multi-hospital cells and spelling variations like Medipules vs Medipulse)
+    const withHosp = exactNameMatches.filter(d => {
+      const dh = normalizeHospitalName(d.hospital);
+      if (!dh || !dailyHosp) return false;
+      if (dh === dailyHosp || dailyHosp.includes(dh) || dh.includes(dailyHosp)) return true;
+      const dhTokens = dh.split(' ').filter(Boolean);
+      const dailyTokens = dailyHosp.split(' ').filter(Boolean);
+      return dhTokens.some(t => dailyTokens.some(dt => {
+        return dt.includes(t) || t.includes(dt) || calculateStringSimilarity(t, dt) >= 70;
+      }));
+    });
+
     if (withHosp.length === 1) {
       return {
         matchedDoctor: withHosp[0],
         score: 98,
         status: 'Strong',
         matchLevel: 'Level 2: Hospital',
-        reason: 'Name matched multiple master doctors; disambiguated by Hospital',
+        reason: `Name matched master doctor; disambiguated to "${withHosp[0].hospital}" by Hospital`,
       };
-    }
-    const withCity = exactNameMatches.filter(d => normalizeCityName(d.city) === dailyCity);
-    if (withCity.length === 1) {
+    } else if (withHosp.length > 1) {
       return {
-        matchedDoctor: withCity[0],
+        matchedDoctor: withHosp[0],
         score: 96,
         status: 'Strong',
-        matchLevel: 'Level 3: City',
-        reason: 'Name matched multiple master doctors; disambiguated by City',
+        matchLevel: 'Level 2: Hospital',
+        reason: `Name matched master doctor; matched hospital group "${withHosp[0].hospital}"`,
+      };
+    }
+
+    // Check if dailyCity contains doc.city or doc.city contains dailyCity (e.g. "Dharmpur(surat)", "Nadiad+anand")
+    const withCityLoose = exactNameMatches.filter(d => {
+      const dc = normalizeCityName(d.city);
+      return dailyCity && dc && (dailyCity === dc || dailyCity.includes(dc) || dc.includes(dailyCity));
+    });
+
+    // Check if all exact matches point to the same doctor in the same city (e.g. multi-center attachment like Akhil Govil in Jodhpur)
+    const allSameDoctorCity = exactNameMatches.every(d =>
+      normalizeCityName(d.city) === normalizeCityName(exactNameMatches[0].city)
+    );
+
+    if (allSameDoctorCity || withCityLoose.length > 0) {
+      const chosen = withCityLoose[0] || exactNameMatches[0];
+      return {
+        matchedDoctor: chosen,
+        score: 95,
+        status: 'Strong',
+        matchLevel: 'Level 1: Exact',
+        reason: allSameDoctorCity
+          ? `Exact doctor name match (doctor has multi-center hospital listings in "${chosen.city}")`
+          : `Name matched master doctor; disambiguated by Regional City`,
       };
     }
     return {
@@ -160,6 +192,137 @@ export function matchDoctorCandidateName(
       matchLevel: 'Level 1: Exact',
       reason: 'Multiple master doctors share this name across hospitals/cities',
     };
+  }
+
+  // Level 1.5: Smart Token / First-Name / Surname Match (e.g. "Dr Gagan" -> "Gagan Malhotra")
+  const candTokens = normCandidate.split(' ').filter(Boolean);
+  if (candTokens.length >= 1 && normCandidate.length >= 3) {
+    const tokenMatchedDocs = assignedDoctors.filter(doc => {
+      const docTokens = doc.normalizedName.split(' ').filter(Boolean);
+      const docComp = doc.normalizedName.replace(/\s+/g, '');
+      const candComp = normCandidate.replace(/\s+/g, '');
+      if (docComp.includes(candComp) || candComp.includes(docComp)) return true;
+      if (candTokens.length === 1) {
+        const singleToken = candTokens[0];
+        return (
+          docTokens.includes(singleToken) ||
+          docComp.includes(singleToken) ||
+          docTokens.some(dt => dt.length >= 4 && (calculateStringSimilarity(singleToken, dt) >= 70 || levenshteinDistance(singleToken, dt) <= 1))
+        );
+      } else {
+        const everyMatch = candTokens.every(
+          t =>
+            docTokens.includes(t) ||
+            docComp.includes(t) ||
+            docTokens.some(dt => dt.length >= 4 && (calculateStringSimilarity(t, dt) >= 70 || levenshteinDistance(t, dt) <= 1))
+        );
+        if (everyMatch) return true;
+
+        // If candidate has additional tokens (e.g. "Dr Manferd Fernando" vs "Dr Manfred")
+        return docTokens.every(dt =>
+          candTokens.some(t =>
+            t === dt ||
+            t.includes(dt) ||
+            dt.includes(t) ||
+            (dt.length >= 5 && (calculateStringSimilarity(t, dt) >= 55 || levenshteinDistance(t, dt) <= 2))
+          )
+        );
+      }
+    });
+
+    if (tokenMatchedDocs.length === 1) {
+      const singleMatch = tokenMatchedDocs[0];
+      const docHosp = normalizeHospitalName(singleMatch.hospital);
+      const docCity = normalizeCityName(singleMatch.city);
+      const hospMatch = dailyHosp && docHosp && (dailyHosp === docHosp || docHosp.includes(dailyHosp) || dailyHosp.includes(docHosp));
+      const cityMatch = dailyCity && docCity && dailyCity === docCity;
+
+      if (hospMatch && cityMatch) {
+        return {
+          matchedDoctor: singleMatch,
+          score: 98,
+          status: 'Strong',
+          matchLevel: 'Level 2: Hospital',
+          reason: `Doctor name "${candidateName}" matched "${singleMatch.rawName}" confirmed by Hospital & City`,
+        };
+      } else if (hospMatch) {
+        return {
+          matchedDoctor: singleMatch,
+          score: 95,
+          status: 'Strong',
+          matchLevel: 'Level 2: Hospital',
+          reason: `Doctor name "${candidateName}" matched "${singleMatch.rawName}" confirmed by Hospital`,
+        };
+      } else if (cityMatch) {
+        return {
+          matchedDoctor: singleMatch,
+          score: 92,
+          status: 'Good',
+          matchLevel: 'Level 3: City',
+          reason: `Doctor name "${candidateName}" matched "${singleMatch.rawName}" confirmed by City`,
+        };
+      } else {
+        return {
+          matchedDoctor: singleMatch,
+          score: 90,
+          status: 'Good',
+          matchLevel: 'Level 4: Fuzzy',
+          reason: `Doctor name "${candidateName}" matched unique assigned doctor "${singleMatch.rawName}" in territory`,
+        };
+      }
+    } else if (tokenMatchedDocs.length > 1) {
+      // Disambiguate by string similarity dominance (e.g. "Dr.Srinivas babu" -> "Dr.Srinivasu babu" 92% vs "Dr.Sagarbabu" 40%)
+      const scored = tokenMatchedDocs.map(d => ({
+        doc: d,
+        sim: calculateStringSimilarity(normCandidate, d.normalizedName),
+      })).sort((a, b) => b.sim - a.sim);
+
+      if (scored[0].sim >= 80 && (scored.length === 1 || scored[0].sim - (scored[1]?.sim || 0) >= 20)) {
+        return {
+          matchedDoctor: scored[0].doc,
+          score: Math.min(95, scored[0].sim),
+          status: 'Strong',
+          matchLevel: 'Level 4: Fuzzy',
+          reason: `Doctor name "${candidateName}" strongly matched "${scored[0].doc.rawName}" (${scored[0].sim}% similarity)`,
+        };
+      }
+
+      const withHosp = tokenMatchedDocs.filter(d => {
+        const dh = normalizeHospitalName(d.hospital);
+        return dailyHosp && dh && (dailyHosp === dh || dh.includes(dailyHosp) || dailyHosp.includes(dh));
+      });
+      if (withHosp.length === 1) {
+        return {
+          matchedDoctor: withHosp[0],
+          score: 95,
+          status: 'Strong',
+          matchLevel: 'Level 2: Hospital',
+          reason: `Doctor name "${candidateName}" matched multiple doctors; disambiguated to "${withHosp[0].rawName}" by Hospital`,
+        };
+      }
+
+      const withCity = tokenMatchedDocs.filter(d => {
+        const dc = normalizeCityName(d.city);
+        return dailyCity && dc && dailyCity === dc;
+      });
+      if (withCity.length === 1) {
+        return {
+          matchedDoctor: withCity[0],
+          score: 90,
+          status: 'Good',
+          matchLevel: 'Level 3: City',
+          reason: `Doctor name "${candidateName}" matched multiple doctors; disambiguated to "${withCity[0].rawName}" by City`,
+        };
+      }
+
+      return {
+        matchedDoctor: tokenMatchedDocs[0],
+        score: 75,
+        status: 'Review Required',
+        matchLevel: 'Level 4: Fuzzy',
+        reason: `Doctor name "${candidateName}" matches multiple assigned doctors (${tokenMatchedDocs.map(d => d.rawName).join(', ')})`,
+      };
+    }
   }
 
   // Level 2, 3 & 4: Evaluate fuzzy and contextual match across all assigned doctors
@@ -181,17 +344,17 @@ export function matchDoctorCandidateName(
     let matchDesc = `Fuzzy name match (${nameSim}%)`;
 
     // Apply contextual boosts if names are closely related
-    if (nameSim >= 70) {
+    if (nameSim >= 60) {
       if (hospMatch && cityMatch) {
-        adjustedScore = Math.min(100, nameSim + 8);
+        adjustedScore = Math.min(100, nameSim + 25);
         level = 'Level 2: Hospital';
         matchDesc = `Fuzzy name (${nameSim}%) confirmed by Hospital & City`;
       } else if (hospMatch) {
-        adjustedScore = Math.min(100, nameSim + 6);
+        adjustedScore = Math.min(100, nameSim + 22);
         level = 'Level 2: Hospital';
         matchDesc = `Fuzzy name (${nameSim}%) confirmed by Hospital`;
-      } else if (cityMatch) {
-        adjustedScore = Math.min(100, nameSim + 4);
+      } else if (cityMatch && nameSim >= 70) {
+        adjustedScore = Math.min(100, nameSim + 5);
         level = 'Level 3: City';
         matchDesc = `Fuzzy name (${nameSim}%) confirmed by City`;
       }

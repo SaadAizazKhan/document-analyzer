@@ -10,9 +10,9 @@ export function normalizeDoctorName(rawName: string | undefined | null): string 
 
   let name = String(rawName).trim().toUpperCase();
 
-  // Remove common medical title prefixes at start of string or words
-  name = name.replace(/^(DR\.?|DOCTOR|D\.R\.?)\s+/i, '');
-  name = name.replace(/\b(DR\.?|DOCTOR)\b/gi, '');
+  // Remove common medical title and honorific prefixes (DR, MR, MRS, MS, MISS, PROF) at start of string or words
+  name = name.replace(/^(DR\.?|DOCTOR|D\.R\.?|MR\.?|MRS\.?|MS\.?|MISS|PROF\.?)\s+/i, '');
+  name = name.replace(/\b(DR\.?|DOCTOR|MR\.?|MRS\.?|MS\.?|PROF\.?)\b/gi, '');
 
   // Replace special characters and punctuation with spaces
   name = name.replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?"'\[\]]/g, ' ');
@@ -35,6 +35,11 @@ export function normalizeHospitalName(rawHospital: string | undefined | null): s
 
   // Normalize common hospital abbreviations
   hosp = hosp.replace(/\bHOSP\b/g, 'HOSPITAL');
+  hosp = hosp.replace(/\bSGRH\b/g, 'SIR GANGARAM HOSPITAL');
+  hosp = hosp.replace(/\bDHLI\b/g, 'DELHI HEART');
+  hosp = hosp.replace(/\bLISIE\b/g, 'LISSIE');
+  hosp = hosp.replace(/\bMCH\b/g, 'MEDICAL COLLEGE HOSPITAL');
+  hosp = hosp.replace(/\bMEDICAL COLLEGE\b/g, 'MEDICAL COLLEGE HOSPITAL');
   return hosp;
 }
 

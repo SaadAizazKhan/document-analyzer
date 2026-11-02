@@ -35,20 +35,25 @@ export function parseAssignedDoctorsExcel(data: ArrayBuffer | Uint8Array | Buffe
     // Find the sheet that looks like the master list
     let targetSheetName = workbook.SheetNames[0];
     let sheet = workbook.Sheets[targetSheetName];
+    let headerRowIndex = 0;
 
     for (const name of workbook.SheetNames) {
       const s = workbook.Sheets[name];
       const rows = XLSX.utils.sheet_to_json(s, { header: 1 }) as any[][];
       if (rows && rows.length > 0) {
-        const headerRow = rows[0] || [];
-        const hasDoctor = headerRow.some((h: any) => /doctor|name/i.test(String(h)));
-        const hasCategory = headerRow.some((h: any) => /category|class/i.test(String(h)));
-        if (hasDoctor && hasCategory) {
-          targetSheetName = name;
-          sheet = s;
-          break;
+        for (let r = 0; r < Math.min(15, rows.length); r++) {
+          const candidateRow = (rows[r] || []).map((h: any) => String(h || '').trim());
+          const hasDoctor = candidateRow.some((h: any) => /doctor|name|surgeon|physician|consultant/i.test(h));
+          const hasCategory = candidateRow.some((h: any) => /category|class/i.test(h));
+          if (hasDoctor && hasCategory) {
+            targetSheetName = name;
+            sheet = s;
+            headerRowIndex = r;
+            break;
+          }
         }
       }
+      if (headerRowIndex > 0) break;
     }
 
     const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as any[][];
@@ -56,7 +61,19 @@ export function parseAssignedDoctorsExcel(data: ArrayBuffer | Uint8Array | Buffe
       return { doctors: [], errors: ['Target sheet is empty.'], warnings: [] };
     }
 
-    const headers = (rows[0] || []).map((h: any) => String(h || '').trim());
+    if (headerRowIndex === 0) {
+      for (let r = 0; r < Math.min(15, rows.length); r++) {
+        const candidateRow = (rows[r] || []).map((h: any) => String(h || '').trim());
+        const hasDoctor = candidateRow.some((h: any) => /doctor|name|surgeon|physician|consultant/i.test(h));
+        const hasCategory = candidateRow.some((h: any) => /category|class/i.test(h));
+        if (hasDoctor && hasCategory) {
+          headerRowIndex = r;
+          break;
+        }
+      }
+    }
+
+    const headers = (rows[headerRowIndex] || []).map((h: any) => String(h || '').trim());
 
     // Map column indices
     let colSr = -1;
@@ -64,15 +81,53 @@ export function parseAssignedDoctorsExcel(data: ArrayBuffer | Uint8Array | Buffe
     let colDoctor = -1;
     let colHospital = -1;
     let colCategory = -1;
+    let colFOV = -1;
 
+    const categoryCandidateCols: number[] = [];
     headers.forEach((h, idx) => {
       const lower = h.toLowerCase();
       if (/sr(\.|\s)?no/i.test(lower) || lower === 'sr') colSr = idx;
       else if (/city|location|hq/i.test(lower)) colCity = idx;
-      else if (/name(\s+of)?(\s+the)?\s*doctor|doctor\s*name/i.test(lower)) colDoctor = idx;
+      else if (/name(\s+of)?(\s+the)?\s*doctor|doctor\s*name|surgeon|physician|consultant/i.test(lower)) colDoctor = idx;
       else if (/hospital/i.test(lower)) colHospital = idx;
-      else if (/category|class/i.test(lower)) colCategory = idx;
+      else if (/f\/visit|fov|frequency/i.test(lower)) colFOV = idx;
+      if (/^(cat|category|categrey|class)$|categor|categrey|class|\bcat\b/i.test(lower.trim())) categoryCandidateCols.push(idx);
     });
+
+    // Check candidate category columns to find the one containing 'A', 'B', 'C' (rather than 'MCL')
+    if (categoryCandidateCols.length > 0) {
+      let bestCatCol = categoryCandidateCols[0];
+      for (const colIdx of categoryCandidateCols) {
+        let abcCount = 0;
+        for (let r = headerRowIndex + 1; r < Math.min(rows.length, headerRowIndex + 11); r++) {
+          const val = String(rows[r]?.[colIdx] || '').trim().toUpperCase();
+          if (['A', 'B', 'C'].includes(val)) abcCount++;
+        }
+        if (abcCount > 0) {
+          bestCatCol = colIdx;
+          break;
+        }
+      }
+      colCategory = bestCatCol;
+    }
+
+    // If an explicit 'Class' column exists (containing A/B/C tier), prioritize it over a generic 'Category' column (which may contain 'MCL')
+    const classColIdx = headers.findIndex(h => /^class$/i.test(h.trim()));
+    if (classColIdx !== -1) {
+      colCategory = classColIdx;
+    }
+
+    // If F/VISIT is present, only overwrite colCategory if FOV contains A/B/C or colCategory is missing/invalid
+    if (colFOV !== -1 && rows[headerRowIndex + 1]) {
+      const fovVal = String(rows[headerRowIndex + 1][colFOV] || '').trim().toUpperCase();
+      const catVal = colCategory !== -1 ? String(rows[headerRowIndex + 1][colCategory] || '').trim().toUpperCase() : '';
+      if (['A', 'B', 'C'].includes(fovVal) && !['A', 'B', 'C'].includes(catVal)) {
+        colCategory = colFOV;
+      }
+    }
+    if (colCategory === -1 && colFOV !== -1) {
+      colCategory = colFOV;
+    }
 
     // Fallbacks if doctor column name is just "NAME"
     if (colDoctor === -1) {
@@ -90,10 +145,19 @@ export function parseAssignedDoctorsExcel(data: ArrayBuffer | Uint8Array | Buffe
       return { doctors: [], errors, warnings };
     }
 
-    // Parse records starting from row 1
-    for (let r = 1; r < rows.length; r++) {
+    let currentSectionCity = '';
+
+    // Parse records starting from row after header
+    for (let r = headerRowIndex + 1; r < rows.length; r++) {
       const row = rows[r];
       if (!row || row.length === 0) continue;
+
+      // Check if this row is a city section banner (e.g. "JAIPUR", "JODHPUR", "UDAIPUR")
+      const nonBlankCells = row.map(c => String(c || '').trim()).filter(Boolean);
+      if (nonBlankCells.length === 1 && colCity === -1) {
+        currentSectionCity = nonBlankCells[0];
+        continue;
+      }
 
       const rawDoctor = String(row[colDoctor] || '').trim();
       const rawCategory = String(row[colCategory] || '').trim().toUpperCase();
@@ -108,7 +172,7 @@ export function parseAssignedDoctorsExcel(data: ArrayBuffer | Uint8Array | Buffe
       }
 
       const srNo = colSr !== -1 && row[colSr] !== undefined ? row[colSr] : r;
-      const city = colCity !== -1 ? String(row[colCity] || '').trim() : '';
+      const city = colCity !== -1 ? String(row[colCity] || '').trim() : currentSectionCity;
       const hospital = colHospital !== -1 ? String(row[colHospital] || '').trim() : '';
 
       doctors.push({
@@ -136,7 +200,7 @@ export function parseAssignedDoctorsExcel(data: ArrayBuffer | Uint8Array | Buffe
 /**
  * Parses Daily Field Report Excel supporting Format A (Flat) and Format B (Date Header + Meetings)
  */
-export function parseDailyReportExcel(data: ArrayBuffer | Uint8Array | Buffer): ParseDailyReportResult {
+export function parseDailyReportExcel(data: ArrayBuffer | Uint8Array | Buffer, fileName: string = 'Daily Report'): ParseDailyReportResult {
   const errors: string[] = [];
   const warnings: string[] = [];
   let activities: NormalizedActivity[] = [];
@@ -148,46 +212,61 @@ export function parseDailyReportExcel(data: ArrayBuffer | Uint8Array | Buffer): 
       return { activities: [], errors: ['Excel file does not contain any sheets.'], warnings: [] };
     }
 
-    // Find the sheet for Daily activities (preference: "Daily update", "Daily report", etc.)
-    let targetSheetName = '';
-    for (const name of workbook.SheetNames) {
-      const cleanName = name.trim().toLowerCase();
-      if (cleanName.includes('daily') || cleanName.includes('activity') || cleanName.includes('update')) {
-        targetSheetName = name;
-        break;
-      }
-    }
+    // Scan all sheets to find candidate daily calling sheets (supporting multi-month workbooks like Suresh's)
+    const candidateSheets: { sheetName: string; headerRowIndex: number; rows: any[][]; headers: string[] }[] = [];
 
-    // If not found by name, scan headers
-    if (!targetSheetName) {
-      for (const name of workbook.SheetNames) {
-        const s = workbook.Sheets[name];
-        const rows = XLSX.utils.sheet_to_json(s, { header: 1 }) as any[][];
-        if (rows && rows.length > 0) {
-          const headerRow = rows[0] || [];
-          const hasCustomer = headerRow.some((h: any) => /customer|doctor|admin/i.test(String(h)));
-          if (hasCustomer) {
-            targetSheetName = name;
-            break;
-          }
+    for (const name of workbook.SheetNames) {
+      // Skip non-activity summary grids like "Daily Dr.Calling list", "JUNE '2026 TRACKER", "MAY"2026 IMPLANT"
+      if (/calling\s*list|tracker|implant/i.test(name)) continue;
+
+      const s = workbook.Sheets[name];
+      const rows = XLSX.utils.sheet_to_json(s, { header: 1 }) as any[][];
+      if (!rows || rows.length === 0) continue;
+
+      for (let r = 0; r < Math.min(15, rows.length); r++) {
+        const candidateRow = (rows[r] || []).map((h: any) => String(h || '').trim());
+        const hasCustomer = candidateRow.some((h: any) => /consultant|customer|doctor|dr'?s?\s*met|physician|client/i.test(h));
+        const hasDateOrCity = candidateRow.some((h: any) => /date|month|town|city|station|hospital/i.test(h));
+        if (hasCustomer || (hasDateOrCity && candidateRow.filter(Boolean).length >= 4)) {
+          candidateSheets.push({
+            sheetName: name,
+            headerRowIndex: r,
+            rows,
+            headers: candidateRow,
+          });
+          break;
         }
       }
     }
 
-    if (!targetSheetName) {
-      targetSheetName = workbook.SheetNames[0];
+    if (candidateSheets.length > 0) {
+      for (const cs of candidateSheets) {
+        const sourceRef = `${fileName} ${cs.sheetName}`;
+        const sheetActs = normalizeDailyActivities(cs.rows, cs.headers, sourceRef, cs.headerRowIndex + 1);
+        activities.push(...sheetActs);
+      }
+    } else {
+      // Fallback: scan first sheet if candidate check found nothing
+      const firstSheetName = workbook.SheetNames[0];
+      const sheet = workbook.Sheets[firstSheetName];
+      const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as any[][];
+      if (rows && rows.length > 0) {
+        let dailyHeaderRowIndex = 0;
+        for (let r = 0; r < Math.min(15, rows.length); r++) {
+          const candidateRow = (rows[r] || []).map((h: any) => String(h || '').trim());
+          const hasCustomer = candidateRow.some((h: any) => /consultant|customer|doctor|dr'?s?\s*met/i.test(h));
+          if (hasCustomer) {
+            dailyHeaderRowIndex = r;
+            break;
+          }
+        }
+        const headers = (rows[dailyHeaderRowIndex] || []).map((h: any) => String(h || '').trim());
+        const sourceRef = `${fileName} ${firstSheetName}`;
+        activities = normalizeDailyActivities(rows, headers, sourceRef, dailyHeaderRowIndex + 1);
+      } else {
+        return { activities: [], errors: [`File has no readable daily sheets.`], warnings: [] };
+      }
     }
-
-    const sheet = workbook.Sheets[targetSheetName];
-    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 }) as any[][];
-    if (rows.length === 0) {
-      return { activities: [], errors: [`Sheet "${targetSheetName}" is empty.`], warnings: [] };
-    }
-
-    const headers = (rows[0] || []).map((h: any) => String(h || '').trim());
-
-    // Call universal ActivityNormalizer
-    activities = normalizeDailyActivities(rows, headers, targetSheetName);
 
     // Auto-detect reporting period from activities
     const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];

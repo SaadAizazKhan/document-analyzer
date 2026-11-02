@@ -25,3 +25,9 @@ pnpm-debug.log*
 *.sln
 *.sw?
 .DS_Store
+
+# Employee data & generated output reports
+Docs/EAST, NORTH- DHANANJAY/
+Docs/New folder/
+Docs/Output_Reports/
+Docs/Paresh_April/

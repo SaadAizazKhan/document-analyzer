@@ -119,6 +119,7 @@ export const ExecutiveCategoryTable: React.FC<ExecutiveCategoryTableProps> = ({
                   <th className="py-2.5 px-3">Visit Rule</th>
                   <th className="py-2.5 px-3 text-right">Total Doctors</th>
                   <th className="py-2.5 px-3 text-right">Unique Doctors Visited</th>
+                  <th className="py-2.5 px-3 text-right">Pending Doctors (Untouched)</th>
                   <th className="py-2.5 px-3 text-right">Fully Compliant</th>
                   <th className="py-2.5 px-3 text-right">Doctors Below Target</th>
                   <th className="py-2.5 px-3 text-right">Visits Required</th>
@@ -172,6 +173,9 @@ export const ExecutiveCategoryTable: React.FC<ExecutiveCategoryTableProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-right font-medium text-blue-700">
                         {row.uniqueDoctorsVisited}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-rose-600">
+                        {row.pendingDoctors}
                       </td>
                       <td className="py-2.5 px-3 text-right font-semibold text-emerald-700">
                         {row.fullyCompliant}
