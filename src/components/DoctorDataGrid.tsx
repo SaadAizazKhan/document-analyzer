@@ -208,6 +208,7 @@ export const DoctorDataGrid: React.FC<DoctorDataGridProps> = ({ records }) => {
               <option value="SPACING VIOLATION">SPACING VIOLATION</option>
               <option value="PENDING">PENDING</option>
               <option value="ROTATION COMPLIANT">ROTATION COMPLIANT</option>
+              <option value="PENDING ROTATION">PENDING ROTATION</option>
               <option value="OVERDUE">OVERDUE</option>
             </select>
           </div>
@@ -320,7 +321,7 @@ export const DoctorDataGrid: React.FC<DoctorDataGridProps> = ({ records }) => {
                       {doc.hospital || '—'}
                     </td>
                     <td className="py-2 px-3 text-center font-bold text-slate-900 whitespace-nowrap">
-                      {r.actualVisits} / {r.requiredVisits}
+                      {doc.category === 'C' ? `${r.actualVisits} (45d)` : `${r.actualVisits} / ${r.requiredVisits}`}
                     </td>
                     <td className="py-2 px-3 text-center whitespace-nowrap">
                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
@@ -353,6 +354,13 @@ export const DoctorDataGrid: React.FC<DoctorDataGridProps> = ({ records }) => {
                             <span className="text-blue-600 font-semibold ml-1.5">
                               ({r.gaps.join('d, ')}d)
                             </span>
+                          )}
+                        </span>
+                      ) : r.lastVisitFromPreviousMonth && r.lastVisitDate ? (
+                        <span className={r.overallStatus === 'OVERDUE' ? 'text-amber-700 font-semibold' : 'text-emerald-700'}>
+                          Prev: {r.lastVisitDate}
+                          {r.daysSinceLastVisit !== undefined && r.daysSinceLastVisit !== null && (
+                            <span className="ml-1">({r.daysSinceLastVisit}d ago)</span>
                           )}
                         </span>
                       ) : (

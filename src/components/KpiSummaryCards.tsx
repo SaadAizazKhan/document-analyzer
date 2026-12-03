@@ -157,7 +157,11 @@ export const KpiSummaryCards: React.FC<KpiSummaryCardsProps> = ({ analysis }) =>
       label: 'Pending Doctors',
       value: o.totalPendingDrs,
       icon: ClockAlert,
-      subtext: 'Missed monthly target',
+      subtext: o.hasPreviousMonthHistory
+        ? 'A/B missed + C (>45d)'
+        : o.pendingRotationDrs
+        ? `A & B only (+${o.pendingRotationDrs} C 45d)`
+        : 'Missed monthly target',
       border: 'border-red-200',
       badgeColor: 'bg-red-50 text-red-700',
     },

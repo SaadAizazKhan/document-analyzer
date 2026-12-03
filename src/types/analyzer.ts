@@ -114,6 +114,8 @@ export interface DoctorAnalysisRecord {
   overallStatus: OverallDoctorStatus;
   lastVisitDate: string | null;
   overdueDays: number | null;
+  daysSinceLastVisit?: number | null;
+  lastVisitFromPreviousMonth?: boolean;
   coverageStatus: 'Covered' | 'Pending';
   frequencyStatus: DoctorComplianceStatus;
   hasPrematureRepeat: boolean;
@@ -166,6 +168,8 @@ export interface CategorySummary {
   totalVisitsDone: number;
   repeatedDrs: number;
   pendingDrs: number;
+  pendingRotationDrs?: number;
+  hasPreviousMonthHistory?: boolean;
   fullyCompliantDrs?: number;
   partiallyCompliantDrs?: number;
   drsWithPendingMonths?: number;
@@ -185,6 +189,8 @@ export interface OverallSummary {
   totalVisitsDone: number;
   totalRepeatedDrs: number;
   totalPendingDrs: number;
+  pendingRotationDrs?: number;
+  hasPreviousMonthHistory?: boolean;
   numberMonths?: number;
   totalRequiredVisits?: number;
   totalVisitShortfall?: number;
@@ -216,7 +222,12 @@ export interface ComplianceException {
   actualVisits: number;
   visitDates: string;
   gapSummary: string;
-  exceptionType: 'A-Class Single Visit (Frequency Short)' | 'B-Class Premature Repeat' | 'Pending Doctor (Zero Visits)' | 'Ambiguous Match';
+  exceptionType:
+    | 'A-Class Single Visit (Frequency Short)'
+    | 'B-Class Premature Repeat'
+    | 'Pending Doctor (Zero Visits)'
+    | 'C-Class Overdue (>45 Days)'
+    | 'Ambiguous Match';
   recommendation: string;
 }
 
@@ -321,6 +332,8 @@ export interface AnalysisResult {
   reportingPeriod: ReportingPeriod;
   periodDisplay?: string;
   analysisMode: AnalysisMode;
+  hasPreviousMonthHistory?: boolean;
+  previousMonthPeriod?: string;
   monthsList: string[];
   categorySummaries: CategorySummary[];
   overallSummary: OverallSummary;

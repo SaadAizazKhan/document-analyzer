@@ -31,6 +31,14 @@ export const ExceptionsView: React.FC<ExceptionsViewProps> = ({ exceptions }) =>
         </span>
       );
     }
+    if (type.includes('Overdue')) {
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+          <ClockAlert className="w-3 h-3 mr-1" />
+          C-Class Overdue (&gt;45d)
+        </span>
+      );
+    }
     return (
       <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-red-50 text-red-700 border border-red-200">
         <AlertCircle className="w-3 h-3 mr-1" />
@@ -62,7 +70,8 @@ export const ExceptionsView: React.FC<ExceptionsViewProps> = ({ exceptions }) =>
             <option value="ALL">All Exceptions ({exceptions.length})</option>
             <option value="A-Class Single Visit (Frequency Short)">A-Class Frequency Short</option>
             <option value="B-Class Premature Repeat">B-Class Premature Repeat</option>
-            <option value="Pending Doctor (Zero Visits)">Pending Doctors</option>
+            <option value="Pending Doctor (Zero Visits)">Pending Doctors (A &amp; B)</option>
+            <option value="C-Class Overdue (>45 Days)">C-Class Overdue (&gt;45 Days)</option>
           </select>
         </div>
       </div>

@@ -54,12 +54,102 @@ export function analyzeReport(
   reportingPeriod: ReportingPeriod,
   employeeName?: string,
   manualOverrides: Record<string, ManualMatchOverride> = {},
-  analysisMode: AnalysisMode = 'single'
+  analysisMode: AnalysisMode = 'single',
+  previousMonthActivities: NormalizedActivity[] = []
 ): AnalysisResult {
   const doctorVisitsMap = new Map<string, NormalizedActivity[]>();
+  const previousDoctorVisitsMap = new Map<string, NormalizedActivity[]>();
   assignedDoctors.forEach(doc => {
     doctorVisitsMap.set(doc.id, []);
+    previousDoctorVisitsMap.set(doc.id, []);
   });
+
+  const monthDisplay = `${reportingPeriod.month} ${reportingPeriod.year}`;
+  const monthIndex = MONTH_NAMES.indexOf(reportingPeriod.month);
+  const targetMonthKey = monthIndex >= 0
+    ? `${reportingPeriod.year}-${String(monthIndex + 1).padStart(2, '0')}`
+    : '';
+  const periodEndDate = monthIndex >= 0
+    ? new Date(reportingPeriod.year, monthIndex + 1, 0)
+    : null;
+
+  // Partition primary vs prior-month lookback activities in Single-Month mode
+  let effectivePrimaryActivities = dailyActivities;
+  let lookbackActivities: NormalizedActivity[] = [];
+
+  if (analysisMode === 'single' && targetMonthKey) {
+    const primaryOnly: NormalizedActivity[] = [];
+    const earlierFromMain: NormalizedActivity[] = [];
+
+    dailyActivities.forEach(act => {
+      const actMonth = act.date && /^\d{4}-\d{2}/.test(act.date) ? act.date.substring(0, 7) : '';
+      if (!actMonth || actMonth === targetMonthKey) {
+        primaryOnly.push(act);
+      } else if (actMonth < targetMonthKey) {
+        earlierFromMain.push(act);
+      }
+      // Future months (> targetMonthKey) are ignored in strict single-month mode
+    });
+
+    effectivePrimaryActivities = primaryOnly;
+
+    const validExplicitPrev = previousMonthActivities.filter(act => {
+      const actMonth = act.date && /^\d{4}-\d{2}/.test(act.date) ? act.date.substring(0, 7) : '';
+      return actMonth !== '' && actMonth < targetMonthKey;
+    });
+
+    lookbackActivities = [...validExplicitPrev, ...earlierFromMain];
+  }
+
+  const hasPreviousMonthHistory = analysisMode === 'single' && lookbackActivities.length > 0;
+  let previousMonthPeriod: string | undefined;
+
+  if (hasPreviousMonthHistory) {
+    const prevMonthCounts = new Map<string, number>();
+    const prevVisitedDocDateSet = new Set<string>();
+
+    lookbackActivities.forEach(activity => {
+      if (activity.date && /^\d{4}-\d{2}/.test(activity.date)) {
+        const ym = activity.date.substring(0, 7);
+        prevMonthCounts.set(ym, (prevMonthCounts.get(ym) || 0) + 1);
+      }
+
+      const isNonDoctor = activity.activityType && activity.activityType !== 'DOCTOR_VISIT';
+      if (isNonDoctor) return;
+
+      const candidates = activity.customerNames && activity.customerNames.length > 0
+        ? activity.customerNames
+        : [activity.originalCustomerText];
+
+      candidates.forEach(candidateName => {
+        const cleanCand = candidateName.trim();
+        if (!cleanCand) return;
+
+        const candCheck = checkNonDoctorActivity(cleanCand);
+        if (candCheck.isNonDoctor && !candCheck.isMultipleDoctors) return;
+
+        const evalResult = matchDailyActivity(activity, cleanCand, assignedDoctors);
+        if (evalResult.isCountedAsVisit && evalResult.matchedDoctor) {
+          const docId = evalResult.matchedDoctor.id;
+          const dedupKey = `${docId}__${activity.date}`;
+          if (!prevVisitedDocDateSet.has(dedupKey)) {
+            prevVisitedDocDateSet.add(dedupKey);
+            const list = previousDoctorVisitsMap.get(docId);
+            if (list) list.push(activity);
+          }
+        }
+      });
+    });
+
+    if (prevMonthCounts.size > 0) {
+      const sortedPrevMonths = Array.from(prevMonthCounts.keys()).sort();
+      const latestPrevYm = sortedPrevMonths[sortedPrevMonths.length - 1];
+      const [py, pm] = latestPrevYm.split('-').map(Number);
+      if (pm >= 1 && pm <= 12) {
+        previousMonthPeriod = `${MONTH_NAMES[pm - 1]} ${py}`;
+      }
+    }
+  }
 
   const rawMatchedRecords: RawMatchedRecord[] = [];
   const unmatchedRecords: UnmatchedActivityRecord[] = [];
@@ -70,7 +160,7 @@ export function analyzeReport(
   const visitedDoctorDateSet = new Set<string>();
 
   // Diagnostic counters per Section 22
-  const rawActivitiesCount = dailyActivities.length;
+  const rawActivitiesCount = effectivePrimaryActivities.length;
   let doctorCandidatesCount = 0;
   let matchedAssignedDoctorsCount = 0;
   let unmatchedDoctorCandidatesCount = 0;
@@ -78,10 +168,10 @@ export function analyzeReport(
   let duplicateSameDayRemovedCount = 0;
   let manualReviewsRequiredCount = 0;
 
-  // Track all unique months present in daily activities: "YYYY-MM"
+  // Track all unique months present in primary daily activities: "YYYY-MM"
   const detectedMonthsSet = new Set<string>();
 
-  dailyActivities.forEach((activity, rowIdx) => {
+  effectivePrimaryActivities.forEach((activity, rowIdx) => {
     if (activity.date && activity.date.length >= 7) {
       detectedMonthsSet.add(activity.date.substring(0, 7));
     }
@@ -314,13 +404,6 @@ export function analyzeReport(
     });
   });
 
-  // Calculate reporting period string and end date
-  const monthDisplay = `${reportingPeriod.month} ${reportingPeriod.year}`;
-  const monthIndex = MONTH_NAMES.indexOf(reportingPeriod.month);
-  const periodEndDate = monthIndex >= 0
-    ? new Date(reportingPeriod.year, monthIndex + 1, 0)
-    : null;
-
   // Calculate doctor compliance records for current selected period
   const doctorRecords: DoctorAnalysisRecord[] = assignedDoctors.map(doc => {
     const visits = doctorVisitsMap.get(doc.id) || [];
@@ -333,7 +416,16 @@ export function analyzeReport(
         })
       : visits;
 
-    return evaluateDoctorCompliance(doc, filteredVisits, monthDisplay, periodEndDate);
+    const prevVisits = doc.category === 'C' ? (previousDoctorVisitsMap.get(doc.id) || []) : [];
+
+    return evaluateDoctorCompliance(
+      doc,
+      filteredVisits,
+      monthDisplay,
+      periodEndDate,
+      prevVisits,
+      hasPreviousMonthHistory
+    );
   });
 
 // Helper to build continuous inclusive month sequence between min and max month
@@ -390,21 +482,15 @@ function getInclusiveMonthKeys(
   return result;
 }
 
-  // Build multi-month / 6-month matrix if applicable or if multiple months detected
-  const isMultiMonth = analysisMode === 'six_months' || detectedMonthsSet.size > 1;
+  // Strictly honor analysisMode so Single-Month mode never silently turns into Multi-Month Matrix
+  const isMultiMonth = analysisMode === 'six_months';
   const monthKeys = isMultiMonth
     ? getInclusiveMonthKeys(Array.from(detectedMonthsSet), reportingPeriod, analysisMode)
-    : (detectedMonthsSet.size > 0
-        ? Array.from(detectedMonthsSet).sort().map(ym => {
-            const [y, m] = ym.split('-');
-            const mIdx = parseInt(m, 10) - 1;
-            return { key: ym, name: SHORT_MONTH_NAMES[mIdx], year: parseInt(y, 10) };
-          })
-        : [{
-            key: `${reportingPeriod.year}-${String(MONTH_NAMES.indexOf(reportingPeriod.month) + 1).padStart(2, '0')}`,
-            name: SHORT_MONTH_NAMES[MONTH_NAMES.indexOf(reportingPeriod.month)] || reportingPeriod.month.substring(0, 3),
-            year: reportingPeriod.year,
-          }]);
+    : [{
+        key: `${reportingPeriod.year}-${String((monthIndex >= 0 ? monthIndex : 0) + 1).padStart(2, '0')}`,
+        name: monthIndex >= 0 ? SHORT_MONTH_NAMES[monthIndex] : reportingPeriod.month.substring(0, 3),
+        year: reportingPeriod.year,
+      }];
 
   const monthsList = monthKeys.map(mk => `${mk.name} ${mk.year}`);
   const numMonths = isMultiMonth ? monthKeys.length : 1;
@@ -441,11 +527,11 @@ function getInclusiveMonthKeys(
     );
   }
 
-  // Calculate summaries (multi-month aware per multi-month-logic.md and desire-output.md)
-  const categorySummaries = calculateCategorySummaries(doctorRecords, sixMonthRecords, numMonths);
-  const exceptions = extractComplianceExceptions(doctorRecords);
-  const overallSummary = calculateOverallSummary(categorySummaries, exceptions.length, numMonths);
-  const citySummaries = calculateCitySummaries(doctorRecords);
+  // Calculate summaries (multi-month & Category C lookback aware)
+  const categorySummaries = calculateCategorySummaries(doctorRecords, sixMonthRecords, numMonths, hasPreviousMonthHistory);
+  const exceptions = extractComplianceExceptions(doctorRecords, hasPreviousMonthHistory);
+  const overallSummary = calculateOverallSummary(categorySummaries, exceptions.length, numMonths, hasPreviousMonthHistory);
+  const citySummaries = calculateCitySummaries(doctorRecords, hasPreviousMonthHistory);
 
   let managementSummaryRows: ManagementSummaryRow[] | undefined;
   let monthlyPerformanceSummary: MonthlyPerformanceSummaryRow[] | undefined;
@@ -490,6 +576,8 @@ function getInclusiveMonthKeys(
     reportingPeriod,
     periodDisplay,
     analysisMode,
+    hasPreviousMonthHistory,
+    previousMonthPeriod,
     monthsList,
     categorySummaries,
     overallSummary,
@@ -504,11 +592,11 @@ function getInclusiveMonthKeys(
     unmatchedRecords,
     rawMatchedRecords,
     reviewQueue,
-    normalizedActivities: dailyActivities,
+    normalizedActivities: effectivePrimaryActivities,
     diagnostics,
     validationStats: {
       totalAssignedLoaded: assignedDoctors.length,
-      totalActivitiesLoaded: dailyActivities.length,
+      totalActivitiesLoaded: effectivePrimaryActivities.length,
       doctorVisitsIdentified: visitedDoctorDateSet.size,
       nonDoctorActivitiesFiltered: nonDoctorActivitiesCount,
       unmatchedCount: unmatchedDoctorCandidatesCount,

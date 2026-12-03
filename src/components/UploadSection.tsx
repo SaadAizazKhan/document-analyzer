@@ -26,7 +26,8 @@ interface UploadSectionProps {
     dailyResult: ParseDailyReportResult,
     period: ReportingPeriod,
     employeeName: string,
-    mode: AnalysisMode
+    mode: AnalysisMode,
+    previousDailyResult?: ParseDailyReportResult | null
   ) => void;
   onLoadSampleData: (month?: 'August' | 'September') => void;
   isLoadingSample: boolean;
@@ -43,6 +44,10 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
   // Daily report file items (supports multiple files per Section 43)
   const [dailyFiles, setDailyFiles] = useState<DailyReportFileItem[]>([]);
   const [dailyResult, setDailyResult] = useState<ParseDailyReportResult | null>(null);
+
+  // Optional previous month report(s) for Category C 45-day rolling lookback in Single-Month mode
+  const [previousDailyFiles, setPreviousDailyFiles] = useState<DailyReportFileItem[]>([]);
+  const [previousDailyResult, setPreviousDailyResult] = useState<ParseDailyReportResult | null>(null);
 
   const [analysisMode, setAnalysisMode] = useState<AnalysisMode>('single');
   const [employeeName, setEmployeeName] = useState<string>('Paresh');
@@ -107,6 +112,34 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
     }
   };
 
+  const handlePreviousDailyUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+
+    const newItems: DailyReportFileItem[] = [];
+    for (let i = 0; i < fileList.length; i++) {
+      const file = fileList[i];
+      const buffer = await file.arrayBuffer();
+      newItems.push({ name: file.name, buffer });
+    }
+
+    const updated = [...previousDailyFiles, ...newItems];
+    setPreviousDailyFiles(updated);
+    const res = parseMultipleDailyReportExcels(updated);
+    setPreviousDailyResult(res);
+  };
+
+  const handleRemovePreviousDailyFile = (index: number) => {
+    const updated = previousDailyFiles.filter((_, idx) => idx !== index);
+    setPreviousDailyFiles(updated);
+    if (updated.length === 0) {
+      setPreviousDailyResult(null);
+    } else {
+      const res = parseMultipleDailyReportExcels(updated);
+      setPreviousDailyResult(res);
+    }
+  };
+
   const handleStartAnalysis = async () => {
     if (!doctorsResult || !dailyResult) return;
     if (doctorsResult.doctors.length === 0 || dailyResult.activities.length === 0) return;
@@ -127,7 +160,14 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
     setAnalysisStep(5); // Generating
     await new Promise(r => setTimeout(r, 100));
 
-    onAnalyze(doctorsResult, dailyResult, { month, year }, employeeName, analysisMode);
+    onAnalyze(
+      doctorsResult,
+      dailyResult,
+      { month, year },
+      employeeName,
+      analysisMode,
+      analysisMode === 'single' ? previousDailyResult : null
+    );
     setIsProcessing(false);
   };
 
@@ -137,7 +177,8 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
     doctorsResult.errors.length === 0 &&
     dailyResult &&
     dailyResult.activities.length > 0 &&
-    dailyResult.errors.length === 0;
+    dailyResult.errors.length === 0 &&
+    (!previousDailyResult || previousDailyResult.errors.length === 0);
 
   // Breakdown metrics for pre-validation card (Section 44)
   const aCount = doctorsResult?.doctors.filter(d => d.category === 'A').length || 0;
@@ -362,6 +403,89 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
         </div>
       </div>
 
+      {/* Optional Previous Month Report for Category C 45-Day Check (Single-Month Mode only) */}
+      {analysisMode === 'single' && (
+        <div className="bg-white border border-slate-200 rounded-lg p-5 shadow-xs mb-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100 mb-3">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                3. Previous Month Daily Report (Optional — for Category C 45-Day Check)
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Class A &amp; B remain evaluated strictly on <strong>{month} {year}</strong>. Previous month data is used only to verify Category C&apos;s 45-day rotational gap.
+              </p>
+            </div>
+            <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 self-start sm:self-auto">
+              45-Day Lookback
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+            <label className="border border-dashed border-slate-300 hover:border-emerald-500 hover:bg-emerald-50/30 rounded-md p-3.5 text-center cursor-pointer flex flex-col items-center justify-center transition">
+              <Upload className="w-5 h-5 text-slate-400 mb-1.5" />
+              <span className="text-xs font-semibold text-emerald-700">Upload Previous Month Report (.xlsx, .xls, .csv)</span>
+              <span className="text-[11px] text-slate-400 mt-0.5">Optional: e.g. October report when analyzing November</span>
+              <input
+                type="file"
+                multiple
+                accept=".xlsx,.xls,.csv"
+                onChange={handlePreviousDailyUpload}
+                className="hidden"
+              />
+            </label>
+
+            <div>
+              {previousDailyFiles.length > 0 && (
+                <div className="space-y-1.5 mb-2 max-h-28 overflow-y-auto">
+                  {previousDailyFiles.map((file, idx) => (
+                    <div key={idx} className="flex items-center justify-between bg-slate-50 border border-slate-200 px-2.5 py-1 rounded text-xs">
+                      <div className="flex items-center truncate mr-2">
+                        <FileCheck className="w-3.5 h-3.5 text-emerald-600 mr-1.5 shrink-0" />
+                        <span className="truncate text-slate-700">{file.name}</span>
+                      </div>
+                      <button
+                        onClick={() => handleRemovePreviousDailyFile(idx)}
+                        className="text-slate-400 hover:text-red-600 p-0.5 rounded transition"
+                        title="Remove file"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {previousDailyResult && previousDailyResult.errors.length > 0 && (
+                <div className="p-2 bg-red-50 border border-red-200 rounded text-xs text-red-700 flex items-start space-x-2">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div>{previousDailyResult.errors[0]}</div>
+                </div>
+              )}
+
+              {previousDailyResult && previousDailyResult.activities.length > 0 && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded p-2.5 text-xs text-emerald-800">
+                  <div className="flex items-center font-medium">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 mr-1.5 shrink-0" />
+                    <span>{previousDailyResult.activities.length} Prior-Month Activities Loaded for C-Class 45d Check</span>
+                  </div>
+                  {previousDailyResult.detectedPeriod && (
+                    <div className="mt-0.5 text-[11px] text-emerald-700">
+                      Detected Lookback Month: {previousDailyResult.detectedPeriod.month} {previousDailyResult.detectedPeriod.year}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!previousDailyResult && (
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded text-[11px] text-slate-500">
+                  Not uploaded — unvisited Category C doctors will be marked <strong>Pending Rotation</strong> (excluded from A/B monthly defaulters).
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Pre-Analysis Validation Summary Card (Section 44) */}
       {canAnalyze && (
         <div className="bg-slate-900 text-white rounded-lg p-5 shadow-xs mb-6">
@@ -386,9 +510,19 @@ export const UploadSection: React.FC<UploadSectionProps> = ({
             </div>
 
             <div className="bg-slate-800/80 p-2.5 rounded border border-slate-700">
-              <div className="text-slate-400 text-[11px]">Format Breakdown</div>
-              <div className="text-base font-bold text-white mt-0.5">A: {formatARows} | B: {formatBRows}</div>
-              <div className="text-[10px] text-slate-400 mt-0.5">Flat vs Meeting-N</div>
+              <div className="text-slate-400 text-[11px]">C-Class 45d Lookback</div>
+              <div className="text-base font-bold text-white mt-0.5">
+                {analysisMode === 'six_months'
+                  ? 'Multi-Month'
+                  : previousDailyResult && previousDailyResult.activities.length > 0
+                  ? (previousDailyResult.detectedPeriod ? `${previousDailyResult.detectedPeriod.month.substring(0, 3)} ${previousDailyResult.detectedPeriod.year}` : 'Enabled')
+                  : '1-Mo Only'}
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">
+                {analysisMode === 'single' && previousDailyResult?.activities.length
+                  ? `${previousDailyResult.activities.length} prior rows`
+                  : `Format A: ${formatARows} | B: ${formatBRows}`}
+              </div>
             </div>
 
             <div className="bg-slate-800/80 p-2.5 rounded border border-slate-700">

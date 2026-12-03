@@ -95,8 +95,8 @@ export function calculateMonthlyTarget(
       };
     }
     case 'C': {
-      // C-Class rotational: 1 visit satisfies coverage within a rotational slot
-      const requiredVisits = 1;
+      // C-Class rotational: 45-day cycle (no fixed 1-month quota)
+      const requiredVisits = 0;
       return {
         requiredVisits,
         targetStatus: visitCount >= 1 ? 'Achieved' : 'Pending',
@@ -213,6 +213,27 @@ export function calculateOverallStatus(
   return 'COMPLIANT';
 }
 
+function toCalendarDateStr(d: Date, existingStr?: string): string {
+  if (existingStr && /^\d{4}-\d{2}-\d{2}$/.test(existingStr)) {
+    return existingStr;
+  }
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function calendarDaysBetween(earlier: Date, later: Date, earlierStr?: string, laterStr?: string): number {
+  const toUtcMs = (d: Date, str?: string) => {
+    if (str && /^\d{4}-\d{2}-\d{2}$/.test(str)) {
+      const [y, m, day] = str.split('-').map(Number);
+      return Date.UTC(y, m - 1, day);
+    }
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  };
+  return Math.round((toUtcMs(later, laterStr) - toUtcMs(earlier, earlierStr)) / (1000 * 60 * 60 * 24));
+}
+
 /**
  * Evaluates individual doctor compliance record based on category rules
  */
@@ -220,7 +241,9 @@ export function evaluateDoctorCompliance(
   doctor: AssignedDoctor,
   doctorVisits: DailyActivity[],
   monthDisplay: string = 'August 2026',
-  periodEndDate?: Date | null
+  periodEndDate?: Date | null,
+  previousVisits: DailyActivity[] = [],
+  hasPreviousMonthHistory: boolean = false
 ): DoctorAnalysisRecord {
   const visitCount = doctorVisits.length;
   const visitDates: Date[] = [];
@@ -229,7 +252,7 @@ export function evaluateDoctorCompliance(
   doctorVisits.forEach(v => {
     if (v.parsedDate) {
       visitDates.push(v.parsedDate);
-      visitDatesFormatted.push(v.date || v.parsedDate.toISOString().split('T')[0]);
+      visitDatesFormatted.push(toCalendarDateStr(v.parsedDate, v.date));
     } else if (v.date) {
       visitDatesFormatted.push(v.date);
     }
@@ -239,28 +262,37 @@ export function evaluateDoctorCompliance(
   visitDatesFormatted.sort();
 
   const gapAnalysis = calculateVisitGaps(visitDates);
-  const targetEval = calculateMonthlyTarget(doctor.category, visitCount);
+  let targetEval = calculateMonthlyTarget(doctor.category, visitCount);
 
-  // Last visit date
+  // Last visit date from current month
   const sortedDates = [...visitDates].sort((a, b) => a.getTime() - b.getTime());
-  const lastDateObj = sortedDates.length > 0 ? sortedDates[sortedDates.length - 1] : null;
-  const lastVisitDate = lastDateObj ? lastDateObj.toISOString().split('T')[0] : null;
+  const lastCurrDateObj = sortedDates.length > 0 ? sortedDates[sortedDates.length - 1] : null;
+  const lastCurrDateStr = visitDatesFormatted.length > 0
+    ? visitDatesFormatted[visitDatesFormatted.length - 1]
+    : (lastCurrDateObj ? toCalendarDateStr(lastCurrDateObj) : null);
 
-  const spacingEval = calculateSpacingStatus(
+  let lastVisitDate: string | null = lastCurrDateStr;
+  let lastVisitFromPreviousMonth = false;
+  let daysSinceLastVisit: number | null =
+    lastCurrDateObj && periodEndDate
+      ? calendarDaysBetween(lastCurrDateObj, periodEndDate, lastCurrDateStr || undefined)
+      : null;
+
+  let spacingEval = calculateSpacingStatus(
     doctor.category,
     visitCount,
     gapAnalysis.gaps,
-    lastDateObj,
+    lastCurrDateObj,
     periodEndDate
   );
 
-  const overallStatus = calculateOverallStatus(
+  let overallStatus = calculateOverallStatus(
     doctor.category,
     targetEval.targetStatus,
     spacingEval.spacingStatus
   );
 
-  // Frequency status description
+  let coverageStatus: 'Covered' | 'Pending' = visitCount > 0 ? 'Covered' : 'Pending';
   let frequencyStatus: DoctorComplianceStatus;
   let complianceRemarks = '';
 
@@ -294,15 +326,87 @@ export function evaluateDoctorCompliance(
       }
     }
   } else {
-    // C-Class
-    if (visitCount > 0) {
-      frequencyStatus = 'Covered';
-      complianceRemarks = spacingEval.spacingStatus === 'Overdue'
-        ? `Covered (${visitCount} visit${visitCount > 1 ? 's' : ''}), but ${spacingEval.overdueDays} days overdue`
-        : `Rotational coverage compliant (${visitCount} visit${visitCount > 1 ? 's' : ''})`;
+    // C-Class: 45-Day Rotational Coverage
+    if (hasPreviousMonthHistory) {
+      // Collect previous month visit dates for true 45-day rolling lookback
+      const prevPairs: { date: Date; str: string }[] = [];
+      previousVisits.forEach(v => {
+        if (v.parsedDate) {
+          prevPairs.push({ date: v.parsedDate, str: toCalendarDateStr(v.parsedDate, v.date) });
+        } else if (v.date && /^\d{4}-\d{2}-\d{2}$/.test(v.date)) {
+          const [y, m, d] = v.date.split('-').map(Number);
+          prevPairs.push({ date: new Date(y, m - 1, d), str: v.date });
+        }
+      });
+      prevPairs.sort((a, b) => a.str.localeCompare(b.str));
+      const latestPrev = prevPairs.length > 0 ? prevPairs[prevPairs.length - 1] : null;
+
+      if (visitCount > 0) {
+        // Visited in current month -> Rotation Compliant as of period end
+        coverageStatus = 'Covered';
+        frequencyStatus = 'Covered';
+        targetEval = { requiredVisits: 0, targetStatus: 'Achieved' };
+        spacingEval = { spacingStatus: 'Rotation Compliant', overdueDays: 0, hasPrematureRepeat: false };
+        overallStatus = 'ROTATION COMPLIANT';
+
+        if (latestPrev && lastCurrDateObj) {
+          const firstCurrDateObj = sortedDates[0];
+          const firstCurrStr = visitDatesFormatted[0];
+          const gapFromPrev = calendarDaysBetween(latestPrev.date, firstCurrDateObj, latestPrev.str, firstCurrStr);
+          complianceRemarks = gapFromPrev > 45
+            ? `Visited in ${monthDisplay} (${visitCount} visit${visitCount > 1 ? 's' : ''}; ${gapFromPrev}d gap from prior visit on ${latestPrev.str})`
+            : `Rotational coverage compliant (${visitCount} visit${visitCount > 1 ? 's' : ''} in ${monthDisplay}; prior visit ${latestPrev.str})`;
+        } else {
+          complianceRemarks = `Rotational coverage compliant (${visitCount} visit${visitCount > 1 ? 's' : ''} in ${monthDisplay})`;
+        }
+      } else if (latestPrev) {
+        // 0 visits in current month, but visited in previous month -> check 45-day window relative to periodEndDate
+        lastVisitDate = latestPrev.str;
+        lastVisitFromPreviousMonth = true;
+        const diffDays = periodEndDate
+          ? calendarDaysBetween(latestPrev.date, periodEndDate, latestPrev.str)
+          : null;
+        daysSinceLastVisit = diffDays;
+
+        if (diffDays !== null && diffDays <= 45) {
+          coverageStatus = 'Covered';
+          frequencyStatus = 'Covered';
+          targetEval = { requiredVisits: 0, targetStatus: 'Achieved' };
+          spacingEval = { spacingStatus: 'Rotation Compliant', overdueDays: 0, hasPrematureRepeat: false };
+          overallStatus = 'ROTATION COMPLIANT';
+          complianceRemarks = `Within 45-day cycle (Last visited ${latestPrev.str}, ${diffDays}d as of month end)`;
+        } else {
+          const overdue = diffDays !== null ? diffDays - 45 : null;
+          coverageStatus = 'Pending';
+          frequencyStatus = 'Current Month Not Covered';
+          targetEval = { requiredVisits: 0, targetStatus: 'Pending' };
+          spacingEval = { spacingStatus: 'Overdue', overdueDays: overdue, hasPrematureRepeat: false };
+          overallStatus = 'OVERDUE';
+          complianceRemarks = overdue !== null
+            ? `Overdue by ${overdue} days (${diffDays}d since ${latestPrev.str} vs 45d norm)`
+            : `Overdue beyond 45-day cycle (Last visited ${latestPrev.str})`;
+        }
+      } else {
+        // 0 visits across BOTH previous and current month
+        coverageStatus = 'Pending';
+        frequencyStatus = 'Current Month Not Covered';
+        targetEval = { requiredVisits: 0, targetStatus: 'Pending' };
+        spacingEval = { spacingStatus: 'Overdue', overdueDays: null, hasPrematureRepeat: false };
+        overallStatus = 'OVERDUE';
+        daysSinceLastVisit = null;
+        complianceRemarks = 'Overdue: 0 visits across previous & current months (>45-day rotational limit)';
+      }
     } else {
-      frequencyStatus = 'Current Month Not Covered';
-      complianceRemarks = 'Pending rotation / Not visited in current reporting cycle';
+      // Single-month only (no previous month history provided)
+      if (visitCount > 0) {
+        frequencyStatus = 'Covered';
+        complianceRemarks = spacingEval.spacingStatus === 'Overdue'
+          ? `Covered (${visitCount} visit${visitCount > 1 ? 's' : ''}), but ${spacingEval.overdueDays} days overdue`
+          : `Rotational coverage compliant (${visitCount} visit${visitCount > 1 ? 's' : ''})`;
+      } else {
+        frequencyStatus = 'Current Month Not Covered';
+        complianceRemarks = 'Not visited in current month (45-day cycle — upload previous month to verify overdue status)';
+      }
     }
   }
 
@@ -325,7 +429,9 @@ export function evaluateDoctorCompliance(
     overallStatus,
     lastVisitDate,
     overdueDays: spacingEval.overdueDays,
-    coverageStatus: visitCount > 0 ? 'Covered' : 'Pending',
+    daysSinceLastVisit,
+    lastVisitFromPreviousMonth,
+    coverageStatus,
     frequencyStatus,
     hasPrematureRepeat: spacingEval.hasPrematureRepeat,
     complianceRemarks,

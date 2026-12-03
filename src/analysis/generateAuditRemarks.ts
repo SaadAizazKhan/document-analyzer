@@ -113,16 +113,22 @@ export function generateCategoryAuditRemark(
 
   if (category === 'C') {
     const overdueCount = catRecords.filter(r => r.spacingStatus === 'Overdue').length;
-    const parts = [
-      `${uniqueCoveragePct.toFixed(1)}% unique coverage achieved (${drsMet}/${assignedDoctors}).`,
-      `45-day rotational coverage: ${drsMet} active, ${pendingDrs} pending rotation.`,
-    ];
+    const notVisitedCount = summary.pendingRotationDrs ?? catRecords.filter(r => r.visitCount === 0).length;
 
-    if (overdueCount > 0) {
-      parts.push(`${overdueCount} doctor${overdueCount === 1 ? '' : 's'} overdue beyond 45 days.`);
+    if (summary.hasPreviousMonthHistory) {
+      const parts = [
+        `${uniqueCoveragePct.toFixed(1)}% 45-day rotational compliance (${drsMet}/${assignedDoctors}).`,
+        `${overdueCount} doctor${overdueCount === 1 ? '' : 's'} overdue beyond 45 days.`,
+        `Current month field visits logged: ${totalVisitsDone}.`,
+      ];
+      return parts.join(' ');
     }
 
-    parts.push(`Total field visits logged: ${totalVisitsDone}.`);
+    const parts = [
+      `${drsMet}/${assignedDoctors} doctors visited in current month (${uniqueCoveragePct.toFixed(1)}%).`,
+      `45-day rotational cycle: ${notVisitedCount} not visited this month (excluded from 1-month target defaulters; upload previous month to verify >45d overdue).`,
+      `Total field visits logged: ${totalVisitsDone}.`,
+    ];
     return parts.join(' ');
   }
 
@@ -152,16 +158,22 @@ export function generateOverallAuditRemark(
     return remark;
   }
 
-  let remark = `Overall Field Force Compliance: ${overallCoveragePct.toFixed(1)}% unique coverage across ${totalAssigned} assigned doctors (${totalDrsMet} doctors met across ${totalVisitsDone} total field visits). `;
+  let remark = `Overall Field Force Compliance: ${overallCoveragePct.toFixed(1)}% coverage across ${totalAssigned} assigned doctors (${totalDrsMet} compliant across ${totalVisitsDone} total field visits). `;
 
   if (totalPendingDrs > 0) {
-    remark += `A total of ${totalPendingDrs} doctors remained completely pending (O/S). `;
+    remark += overall.hasPreviousMonthHistory
+      ? `${totalPendingDrs} doctor${totalPendingDrs === 1 ? '' : 's'} pending/overdue (A & B missed targets + C >45d overdue). `
+      : `${totalPendingDrs} A/B doctor${totalPendingDrs === 1 ? '' : 's'} remained completely pending (O/S). `;
   } else {
-    remark += `100% coverage reach with zero pending accounts. `;
+    remark += `Zero pending A/B monthly accounts${overall.hasPreviousMonthHistory ? ' or overdue C-class accounts' : ''}. `;
+  }
+
+  if (overall.pendingRotationDrs && overall.pendingRotationDrs > 0 && !overall.hasPreviousMonthHistory) {
+    remark += `${overall.pendingRotationDrs} C-class rotational doctor${overall.pendingRotationDrs === 1 ? '' : 's'} not visited this month (requires previous month for 45d check). `;
   }
 
   if (totalExceptions > 0) {
-    remark += `${totalExceptions} compliance exception${totalExceptions > 1 ? 's require' : ' requires'} management attention regarding visit frequency and premature repeats.`;
+    remark += `${totalExceptions} compliance exception${totalExceptions > 1 ? 's require' : ' requires'} management attention.`;
   }
 
   return remark.trim();

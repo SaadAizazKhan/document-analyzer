@@ -44,7 +44,7 @@ export function parseAssignedDoctorsExcel(data: ArrayBuffer | Uint8Array | Buffe
         for (let r = 0; r < Math.min(15, rows.length); r++) {
           const candidateRow = (rows[r] || []).map((h: any) => String(h || '').trim());
           const hasDoctor = candidateRow.some((h: any) => /doctor|name|surgeon|physician|consultant/i.test(h));
-          const hasCategory = candidateRow.some((h: any) => /category|class/i.test(h));
+          const hasCategory = candidateRow.some((h: any) => /category|categrey|class|frequency|fov|f\/visit/i.test(h));
           if (hasDoctor && hasCategory) {
             targetSheetName = name;
             sheet = s;
@@ -65,7 +65,7 @@ export function parseAssignedDoctorsExcel(data: ArrayBuffer | Uint8Array | Buffe
       for (let r = 0; r < Math.min(15, rows.length); r++) {
         const candidateRow = (rows[r] || []).map((h: any) => String(h || '').trim());
         const hasDoctor = candidateRow.some((h: any) => /doctor|name|surgeon|physician|consultant/i.test(h));
-        const hasCategory = candidateRow.some((h: any) => /category|class/i.test(h));
+        const hasCategory = candidateRow.some((h: any) => /category|categrey|class|frequency|fov|f\/visit/i.test(h));
         if (hasDoctor && hasCategory) {
           headerRowIndex = r;
           break;
@@ -322,7 +322,7 @@ export function parseMultipleDailyReportExcels(files: DailyReportFileItem[]): Pa
 
   files.forEach(file => {
     try {
-      const res = parseDailyReportExcel(file.buffer);
+      const res = parseDailyReportExcel(file.buffer, file.name);
       // Tag source file name
       res.activities.forEach(act => {
         act.sourceFile = file.name;

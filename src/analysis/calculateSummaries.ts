@@ -17,7 +17,8 @@ import { generateCategoryAuditRemark, generateOverallAuditRemark } from './gener
 export function calculateCategorySummaries(
   records: DoctorAnalysisRecord[],
   sixMonthRecords?: SixMonthDoctorRecord[],
-  numberMonths?: number
+  numberMonths?: number,
+  hasPreviousMonthHistory: boolean = false
 ): CategorySummary[] {
   const categories: DoctorCategory[] = ['A', 'B', 'C'];
   const isMultiMonth = numberMonths !== undefined && numberMonths > 1 && sixMonthRecords && sixMonthRecords.length > 0;
@@ -131,10 +132,25 @@ export function calculateCategorySummaries(
     }
 
     // Single-Month Calculation
-    const drsMet = catRecords.filter(r => r.visitCount > 0).length;
     const totalVisitsDone = catRecords.reduce((acc, r) => acc + r.visitCount, 0);
     const repeatedDrs = catRecords.filter(r => r.visitCount > 1).length;
-    const pendingDrs = catRecords.filter(r => r.visitCount === 0).length;
+
+    let drsMet = catRecords.filter(r => r.visitCount > 0).length;
+    let pendingDrs = catRecords.filter(r => r.visitCount === 0).length;
+    let pendingRotationDrs: number | undefined;
+
+    if (category === 'C') {
+      if (hasPreviousMonthHistory) {
+        drsMet = catRecords.filter(r => r.overallStatus === 'ROTATION COMPLIANT').length;
+        pendingDrs = catRecords.filter(r => r.overallStatus === 'OVERDUE').length;
+        pendingRotationDrs = 0;
+      } else {
+        // Without prior-month history, C-class doctors are not penalized as 1-month target defaulters
+        drsMet = catRecords.filter(r => r.visitCount > 0).length;
+        pendingDrs = 0;
+        pendingRotationDrs = catRecords.filter(r => r.visitCount === 0).length;
+      }
+    }
 
     const uniqueCoveragePct = assignedDoctors > 0 ? (drsMet / assignedDoctors) * 100 : 0;
 
@@ -152,7 +168,7 @@ export function calculateCategorySummaries(
       targetMetCount = catRecords.filter(r => r.visitCount >= 1).length;
     } else {
       fovRule = '45 Days Rule (Rotational)';
-      targetVisitsPerMonth = 1;
+      targetVisitsPerMonth = 0;
       targetMetCount = drsMet;
       daysDifferenceFormatted = '—';
       avgGapDays = null;
@@ -169,6 +185,8 @@ export function calculateCategorySummaries(
       totalVisitsDone,
       repeatedDrs,
       pendingDrs,
+      pendingRotationDrs,
+      hasPreviousMonthHistory: category === 'C' ? hasPreviousMonthHistory : undefined,
       uniqueCoveragePct: Number(uniqueCoveragePct.toFixed(1)),
       frequencyAchievementPct: Number(frequencyAchievementPct.toFixed(1)),
       avgGapDays,
@@ -187,13 +205,15 @@ export function calculateCategorySummaries(
 export function calculateOverallSummary(
   categorySummaries: CategorySummary[],
   exceptionsCount: number,
-  numberMonths?: number
+  numberMonths?: number,
+  hasPreviousMonthHistory: boolean = false
 ): OverallSummary {
   const totalAssigned = categorySummaries.reduce((acc, c) => acc + c.assignedDoctors, 0);
   const totalDrsMet = categorySummaries.reduce((acc, c) => acc + c.drsMet, 0);
   const totalVisitsDone = categorySummaries.reduce((acc, c) => acc + c.totalVisitsDone, 0);
   const totalRepeatedDrs = categorySummaries.reduce((acc, c) => acc + c.repeatedDrs, 0);
   const totalPendingDrs = categorySummaries.reduce((acc, c) => acc + c.pendingDrs, 0);
+  const pendingRotationDrs = categorySummaries.reduce((acc, c) => acc + (c.pendingRotationDrs || 0), 0);
 
   const overallCoveragePct = totalAssigned > 0
     ? Number(((totalDrsMet / totalAssigned) * 100).toFixed(1))
@@ -214,6 +234,8 @@ export function calculateOverallSummary(
     totalVisitsDone,
     totalRepeatedDrs,
     totalPendingDrs,
+    pendingRotationDrs: pendingRotationDrs > 0 ? pendingRotationDrs : undefined,
+    hasPreviousMonthHistory,
     numberMonths,
     totalRequiredVisits: totalRequiredVisits > 0 ? totalRequiredVisits : undefined,
     totalVisitShortfall: totalRequiredVisits > 0 ? totalVisitShortfall : undefined,
@@ -233,18 +255,38 @@ export function calculateOverallSummary(
   };
 }
 
-export function calculateCitySummaries(records: DoctorAnalysisRecord[]): CitySummary[] {
+export function calculateCitySummaries(
+  records: DoctorAnalysisRecord[],
+  hasPreviousMonthHistory: boolean = false
+): CitySummary[] {
   const cityMap = new Map<string, { assigned: number; met: number; pending: number; totalVisits: number }>();
 
   records.forEach(r => {
     const rawCity = r.doctor.city.trim().toUpperCase() || 'UNKNOWN';
     const existing = cityMap.get(rawCity) || { assigned: 0, met: 0, pending: 0, totalVisits: 0 };
     existing.assigned += 1;
-    if (r.visitCount > 0) {
-      existing.met += 1;
+
+    if (r.doctor.category === 'C') {
+      if (hasPreviousMonthHistory) {
+        if (r.overallStatus === 'ROTATION COMPLIANT') {
+          existing.met += 1;
+        } else {
+          existing.pending += 1;
+        }
+      } else {
+        if (r.visitCount > 0) {
+          existing.met += 1;
+        }
+        // Unvisited C-class doctors without prior month history are not counted as monthly pending defaulters
+      }
     } else {
-      existing.pending += 1;
+      if (r.visitCount > 0) {
+        existing.met += 1;
+      } else {
+        existing.pending += 1;
+      }
     }
+
     existing.totalVisits += r.visitCount;
     cityMap.set(rawCity, existing);
   });
@@ -265,7 +307,10 @@ export function calculateCitySummaries(records: DoctorAnalysisRecord[]): CitySum
   return result.sort((a, b) => b.assigned - a.assigned);
 }
 
-export function extractComplianceExceptions(records: DoctorAnalysisRecord[]): ComplianceException[] {
+export function extractComplianceExceptions(
+  records: DoctorAnalysisRecord[],
+  hasPreviousMonthHistory: boolean = false
+): ComplianceException[] {
   const exceptions: ComplianceException[] = [];
 
   records.forEach(r => {
@@ -305,19 +350,37 @@ export function extractComplianceExceptions(records: DoctorAnalysisRecord[]): Co
     }
 
     if (r.visitCount === 0) {
-      exceptions.push({
-        doctorName: doc.rawName,
-        category: doc.category,
-        city: doc.city,
-        hospital: doc.hospital,
-        visitCount: 0,
-        expectedVisits: doc.category === 'A' ? 2 : 1,
-        actualVisits: 0,
-        visitDates: 'No visits',
-        gapSummary: '—',
-        exceptionType: 'Pending Doctor (Zero Visits)',
-        recommendation: `Doctor untouched in reporting period. Prioritize visit in upcoming tour plan.`,
-      });
+      if (doc.category === 'C') {
+        if (hasPreviousMonthHistory && r.overallStatus === 'OVERDUE') {
+          exceptions.push({
+            doctorName: doc.rawName,
+            category: 'C',
+            city: doc.city,
+            hospital: doc.hospital,
+            visitCount: 0,
+            expectedVisits: '45d Cycle',
+            actualVisits: 0,
+            visitDates: r.lastVisitDate ? `Last: ${r.lastVisitDate}` : 'None (2 months)',
+            gapSummary: r.overdueDays !== null ? `${r.daysSinceLastVisit}d (${r.overdueDays}d overdue)` : '>45d (Untouched)',
+            exceptionType: 'C-Class Overdue (>45 Days)',
+            recommendation: 'Exceeded 45-day rotational coverage norm. Prioritize visit immediately.',
+          });
+        }
+      } else {
+        exceptions.push({
+          doctorName: doc.rawName,
+          category: doc.category,
+          city: doc.city,
+          hospital: doc.hospital,
+          visitCount: 0,
+          expectedVisits: doc.category === 'A' ? 2 : 1,
+          actualVisits: 0,
+          visitDates: 'No visits',
+          gapSummary: '—',
+          exceptionType: 'Pending Doctor (Zero Visits)',
+          recommendation: `Doctor untouched in reporting period. Prioritize visit in upcoming tour plan.`,
+        });
+      }
     }
   });
 

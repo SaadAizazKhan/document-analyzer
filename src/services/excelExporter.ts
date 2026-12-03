@@ -235,6 +235,13 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
   } else {
     // Single Month KPI & Table
     execRows.push(
+      [
+        'C-Class 45-Day Lookback:',
+        analysis.hasPreviousMonthHistory
+          ? `Active (${analysis.previousMonthPeriod || 'Previous Month Included'})`
+          : 'Not Provided (Unvisited C-Class excluded from A/B pending)',
+      ],
+      [],
       ['Assigned Doctors', 'Doctors Met', 'Total Visits Done', 'Pending Doctors (O/S)', 'Repeated Doctors', 'Spacing Violations'],
       [
         analysis.overallSummary.totalAssigned,
@@ -353,6 +360,8 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
       'Actual Visits',
       'Target Status',
       'Visit Dates',
+      'Last Visit Date',
+      'Days Since Visit',
       'Visit Gaps',
       'Average Gap',
       'Spacing Status',
@@ -369,10 +378,12 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
         doc.city,
         doc.category,
         r.month,
-        r.requiredVisits,
+        doc.category === 'C' ? '45d Cycle' : r.requiredVisits,
         r.actualVisits,
         r.targetStatus,
         r.visitDatesFormatted.join(', ') || '—',
+        r.lastVisitDate ? (r.lastVisitFromPreviousMonth ? `${r.lastVisitDate} (Prev Mo)` : r.lastVisitDate) : '—',
+        r.daysSinceLastVisit !== undefined && r.daysSinceLastVisit !== null ? `${r.daysSinceLastVisit}d` : '—',
         r.gaps.length > 0 ? r.gaps.join(', ') : '—',
         r.avgGap !== null ? `${r.avgGap}d` : '—',
         r.spacingStatus,
@@ -503,15 +514,22 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
 
     const pendingRows: (string | number)[][] = [pendingHeaders];
 
-    // Sheet 4 strictly contains Pending Doctors (Untouched accounts with 0 visits)
-    const sortedDocRecords = [...analysis.doctorRecords.filter(r => r.actualVisits === 0)]
-      .sort((a, b) => a.doctor.rawName.localeCompare(b.doctor.rawName));
+    // Sheet 4 contains Pending Doctors: A & B with 0 visits + confirmed Overdue (>45d) C-Class doctors
+    const sortedDocRecords = [...analysis.doctorRecords.filter(r => {
+      if (r.doctor.category === 'C') {
+        return r.overallStatus === 'OVERDUE';
+      }
+      return r.actualVisits === 0;
+    })].sort((a, b) => a.doctor.rawName.localeCompare(b.doctor.rawName));
 
     sortedDocRecords.forEach(r => {
       const doc = r.doctor;
-      const pendingVisits = r.requiredVisits;
-      const coverageStatus = 'Untouched (0 Visits)';
-      const reason = 'Zero visits completed in reporting period (Untouched Doctor)';
+      const isC = doc.category === 'C';
+      const pendingVisits = isC ? 1 : r.requiredVisits;
+      const coverageStatus = isC ? 'Overdue (>45 Days)' : 'Untouched (0 Visits)';
+      const reason = isC
+        ? r.complianceRemarks
+        : 'Zero visits completed in reporting period (Untouched Doctor)';
 
       pendingRows.push([
         doc.rawName,
@@ -520,10 +538,10 @@ export function generateComplianceExcelWorkbook(analysis: AnalysisResult): XLSX.
         doc.category,
         r.month,
         coverageStatus,
-        r.requiredVisits,
+        isC ? '45d Cycle' : r.requiredVisits,
         0,
         pendingVisits,
-        '—',
+        r.lastVisitDate ? `Last: ${r.lastVisitDate}` : '—',
         reason,
       ]);
     });

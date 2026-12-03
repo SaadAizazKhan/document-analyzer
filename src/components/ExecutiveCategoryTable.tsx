@@ -392,8 +392,19 @@ export const ExecutiveCategoryTable: React.FC<ExecutiveCategoryTableProps> = ({
               Core Field Force Performance — Class A (15d / 2 visits), Class B (30d / 1 visit), Class C (45d rotational)
             </p>
           </div>
-          <div className="text-[11px] font-medium text-slate-600 bg-slate-100 px-2.5 py-1 rounded border border-slate-200 self-start sm:self-auto">
-            Single-Month Audit
+          <div className="flex items-center space-x-2 self-start sm:self-auto">
+            <span className={`text-[11px] font-medium px-2.5 py-1 rounded border ${
+              overallSummary.hasPreviousMonthHistory
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-amber-50 text-amber-700 border-amber-200'
+            }`}>
+              {overallSummary.hasPreviousMonthHistory
+                ? 'C-Class: 45-Day Lookback Active'
+                : 'C-Class: 1-Month Only (45d Unverified)'}
+            </span>
+            <span className="text-[11px] font-medium text-slate-600 bg-slate-100 px-2.5 py-1 rounded border border-slate-200">
+              Single-Month Audit
+            </span>
           </div>
         </div>
 
@@ -444,7 +455,13 @@ export const ExecutiveCategoryTable: React.FC<ExecutiveCategoryTableProps> = ({
                       {cat.repeatedDrs}
                     </td>
                     <td className="py-2.5 px-3 text-right font-semibold text-rose-700">
-                      {cat.pendingDrs}
+                      {cat.category === 'C' && !cat.hasPreviousMonthHistory ? (
+                        <span className="text-slate-500 font-normal" title="Unvisited C-class doctors are not monthly defaulters; upload previous month to check 45-day overdue">
+                          0 <span className="text-[10px] text-slate-400">({cat.pendingRotationDrs || 0} rot.)</span>
+                        </span>
+                      ) : (
+                        cat.pendingDrs
+                      )}
                     </td>
                     <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                       {cat.daysDifferenceFormatted}

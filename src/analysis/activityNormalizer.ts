@@ -168,19 +168,52 @@ export function normalizeDailyActivities(
   let currentCity: string = '';
   let currentJoint: string = '';
 
-  // Detect target month from file or sheet name (4=Apr, 5=May, 6=Jun, 7=Jul, 8=Aug, 9=Sep)
+  // Detect target month from file or sheet name (1=Jan..12=Dec)
   const combinedName = sourceFileName.toLowerCase();
   let targetMonthNum = -1;
-  const isMultiMonthName = /(?:apr|may|jun|jul|aug|sep|oct|nov|dec).*(?:apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(combinedName) ||
-    /quarter|half|annual|multi|tracker|daily\s*report/i.test(combinedName);
+  const isMultiMonthName = /(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec).*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(combinedName) ||
+    /quarter|half|annual|multi|tracker/i.test(combinedName);
 
   if (!isMultiMonthName) {
-    if (/apr/i.test(combinedName)) targetMonthNum = 4;
-    else if (/may/i.test(combinedName)) targetMonthNum = 5;
-    else if (/jun/i.test(combinedName)) targetMonthNum = 6;
-    else if (/jul/i.test(combinedName)) targetMonthNum = 7;
-    else if (/aug/i.test(combinedName)) targetMonthNum = 8;
-    else if (/sep/i.test(combinedName)) targetMonthNum = 9;
+    if (/\bjan(?:uary)?\b/i.test(combinedName)) targetMonthNum = 1;
+    else if (/\bfeb(?:ruary)?\b/i.test(combinedName)) targetMonthNum = 2;
+    else if (/\bmar(?:ch)?\b/i.test(combinedName)) targetMonthNum = 3;
+    else if (/\bapr(?:il)?\b/i.test(combinedName)) targetMonthNum = 4;
+    else if (/\bmay\b/i.test(combinedName)) targetMonthNum = 5;
+    else if (/\bjun(?:e)?\b/i.test(combinedName)) targetMonthNum = 6;
+    else if (/\bjul(?:y)?\b/i.test(combinedName)) targetMonthNum = 7;
+    else if (/\baug(?:ust)?\b/i.test(combinedName)) targetMonthNum = 8;
+    else if (/\bsep(?:t(?:ember)?)?\b/i.test(combinedName)) targetMonthNum = 9;
+    else if (/\boct(?:ober)?\b/i.test(combinedName)) targetMonthNum = 10;
+    else if (/\bnov(?:ember)?\b/i.test(combinedName)) targetMonthNum = 11;
+    else if (/\bdec(?:ember)?\b/i.test(combinedName)) targetMonthNum = 12;
+  }
+
+  // Pre-scan rows for month transition headers and unambiguous dates (day > 12)
+  // This catches mixed-format sheets like Shantanu's (e.g., 2026-01-10..2026-12-10 followed by 13-10-2026..31-10-2026)
+  let hasMonthTransitionHeaders = false;
+  const unambiguousMonths = new Set<number>();
+  for (let r = dataStartRow; r < rows.length; r++) {
+    const row = rows[r];
+    if (!row || row.length === 0) continue;
+    const cell0 = row[colDate !== -1 ? colDate : 0];
+    const cell0Str = cell0 !== undefined && cell0 !== null ? String(cell0).trim() : '';
+    if (!cell0Str && row[1] === undefined) continue;
+
+    if (/^(?:month[:\s]*)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s*\d{2,4})?$/i.test(cell0Str)) {
+      hasMonthTransitionHeaders = true;
+      continue;
+    }
+
+    const probeVal = cell0Str ? cell0 : row[1];
+    const parsedProbe = parseExcelDate(probeVal);
+    if (parsedProbe.date && parsedProbe.date.getDate() > 12) {
+      unambiguousMonths.add(parsedProbe.date.getMonth() + 1);
+    }
+  }
+
+  if (targetMonthNum === -1 && !hasMonthTransitionHeaders && unambiguousMonths.size === 1) {
+    targetMonthNum = Array.from(unambiguousMonths)[0];
   }
 
   let activeSequentialMonth: number = targetMonthNum !== -1 ? targetMonthNum : 4;
@@ -227,7 +260,7 @@ export function normalizeDailyActivities(
     }
 
     // Check if cell0 is a date (or row[1] if cell0 is blank)
-    let rawDateVal = cell0;
+    const rawDateVal = cell0;
     let { date, dateStr } = parseExcelDate(rawDateVal);
     let dateColUsed = colDate !== -1 ? colDate : 0;
 
@@ -252,40 +285,44 @@ export function normalizeDailyActivities(
         finalDateStr = `2026-${String(finalDate.getMonth() + 1).padStart(2, '0')}-${String(finalDate.getDate()).padStart(2, '0')}`;
       }
 
-      // Check if Date object represents a 1st-of-month marker (e.g. 2001-05-01, 2001-06-01, 2026-04-01)
-      if (finalDate && finalDate.getDate() === 1 && finalDate.getMonth() + 1 >= 1 && finalDate.getMonth() + 1 <= 12) {
+      // Check if Date object represents a 1st-of-month marker in multi-month sheets (e.g. 2001-05-01, 2001-06-01, 2026-04-01)
+      if (targetMonthNum === -1 && finalDate && finalDate.getDate() === 1 && finalDate.getMonth() + 1 >= 1 && finalDate.getMonth() + 1 <= 12) {
         activeSequentialMonth = finalDate.getMonth() + 1;
         finalDate = new Date(2026, activeSequentialMonth - 1, 1);
         finalDateStr = `2026-${String(activeSequentialMonth).padStart(2, '0')}-01`;
       }
 
-      // Handle Excel US locale date inversion across multi-month and single-month sheets:
-      // In Indian pharma reports, days 1-12 entered as DD/M/2026 are parsed by US Excel with day as month (4, 5, 6, 7, 8, 9)
-      if (finalDate && finalDate.getFullYear() === 2026) {
+      // Handle Excel US locale date inversion / YYYY-DD-MM across multi-month and single-month sheets:
+      // In Indian pharma reports, days 1-12 entered as DD/M/YYYY are often stored/parsed as YYYY-DD-MM or MM/DD/YYYY
+      if (finalDate && finalDate.getFullYear() >= 2020) {
+        const yr = finalDate.getFullYear();
         const dNum = finalDate.getDate();
         const mNum = finalDate.getMonth() + 1;
 
-        if (mNum === activeSequentialMonth) {
-          // Date is already in the active sequential month (e.g. July 8 with mNum=7, dNum=8) - keep as is!
-        } else if (dNum === activeSequentialMonth && mNum <= 12 && mNum !== activeSequentialMonth) {
-          // Excel US date inversion (e.g. July 10 entered as 10/07 parsed as Oct 7 with mNum=10, dNum=7)
-          finalDate = new Date(2026, activeSequentialMonth - 1, mNum);
-          finalDateStr = `2026-${String(activeSequentialMonth).padStart(2, '0')}-${String(mNum).padStart(2, '0')}`;
-        } else if (targetMonthNum === -1 && dNum >= 4 && dNum <= 9 && dNum >= activeSequentialMonth && mNum <= 12 && mNum < activeSequentialMonth) {
-          activeSequentialMonth = dNum;
-          finalDate = new Date(2026, activeSequentialMonth - 1, mNum);
-          finalDateStr = `2026-${String(activeSequentialMonth).padStart(2, '0')}-${String(mNum).padStart(2, '0')}`;
-        } else if (targetMonthNum !== -1) {
-          // In single month files:
+        if (targetMonthNum !== -1) {
+          // Single-month sheet: fix inverted day/month (e.g. 2026-01-10 when targetMonthNum=10 -> 2026-10-01)
           if (dNum === targetMonthNum && mNum <= 12 && mNum !== targetMonthNum) {
-            finalDate = new Date(2026, targetMonthNum - 1, mNum);
-            finalDateStr = `2026-${String(targetMonthNum).padStart(2, '0')}-${String(mNum).padStart(2, '0')}`;
-          } else if (mNum !== targetMonthNum) {
-            finalDate = new Date(2026, targetMonthNum - 1, dNum);
-            finalDateStr = `2026-${String(targetMonthNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+            finalDate = new Date(yr, targetMonthNum - 1, mNum);
+            finalDateStr = `${yr}-${String(targetMonthNum).padStart(2, '0')}-${String(mNum).padStart(2, '0')}`;
+          } else if (mNum !== targetMonthNum && dNum <= 31) {
+            finalDate = new Date(yr, targetMonthNum - 1, dNum);
+            finalDateStr = `${yr}-${String(targetMonthNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
           }
-        } else if (mNum >= 4 && mNum <= 9) {
-          activeSequentialMonth = mNum;
+        } else {
+          // Multi-month sheet sequential tracking
+          if (mNum === activeSequentialMonth) {
+            // Date is already in the active sequential month - keep as is
+          } else if (dNum === activeSequentialMonth && mNum <= 12 && mNum !== activeSequentialMonth) {
+            // Excel US date inversion (e.g. July 10 entered as 10/07 parsed as Oct 7 with mNum=10, dNum=7)
+            finalDate = new Date(yr, activeSequentialMonth - 1, mNum);
+            finalDateStr = `${yr}-${String(activeSequentialMonth).padStart(2, '0')}-${String(mNum).padStart(2, '0')}`;
+          } else if (dNum >= 4 && dNum <= 12 && dNum >= activeSequentialMonth && mNum <= 12 && mNum < activeSequentialMonth) {
+            activeSequentialMonth = dNum;
+            finalDate = new Date(yr, activeSequentialMonth - 1, mNum);
+            finalDateStr = `${yr}-${String(activeSequentialMonth).padStart(2, '0')}-${String(mNum).padStart(2, '0')}`;
+          } else if (mNum >= 1 && mNum <= 12) {
+            activeSequentialMonth = mNum;
+          }
         }
       }
 

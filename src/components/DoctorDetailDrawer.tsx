@@ -102,9 +102,11 @@ export const DoctorDetailDrawer: React.FC<DoctorDetailDrawerProps> = ({ record, 
           <div className="grid grid-cols-2 gap-3">
             {/* Dimension 1: Monthly Target Status */}
             <div className="border border-slate-200 rounded p-3 bg-white">
-              <div className="text-[10px] uppercase font-semibold text-slate-400">Monthly Target</div>
+              <div className="text-[10px] uppercase font-semibold text-slate-400">
+                {isC ? '45-Day Rotation' : 'Monthly Target'}
+              </div>
               <div className="text-base font-bold text-slate-900 mt-1">
-                {record.actualVisits} / {record.requiredVisits}
+                {isC ? `${record.actualVisits} Visit${record.actualVisits === 1 ? '' : 's'} (45d)` : `${record.actualVisits} / ${record.requiredVisits}`}
               </div>
               <div className="mt-2">
                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold border inline-block ${targetBadgeColor}`}>
@@ -145,8 +147,18 @@ export const DoctorDetailDrawer: React.FC<DoctorDetailDrawerProps> = ({ record, 
               </div>
               {record.lastVisitDate && (
                 <div>
-                  <span className="text-slate-400 text-[10px] block">Last Visit Date</span>
+                  <span className="text-slate-400 text-[10px] block">
+                    Last Visit Date {record.lastVisitFromPreviousMonth ? '(Prev Month)' : ''}
+                  </span>
                   <span className="font-semibold text-slate-800">{record.lastVisitDate}</span>
+                </div>
+              )}
+              {isC && record.daysSinceLastVisit !== undefined && record.daysSinceLastVisit !== null && (
+                <div>
+                  <span className="text-slate-400 text-[10px] block">Days Since Last Visit</span>
+                  <span className={`font-semibold ${record.daysSinceLastVisit > 45 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                    {record.daysSinceLastVisit} Days {record.daysSinceLastVisit > 45 ? '(>45d)' : '(≤45d)'}
+                  </span>
                 </div>
               )}
               {isC && record.overdueDays !== null && (

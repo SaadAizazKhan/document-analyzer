@@ -39,6 +39,7 @@ export const App: React.FC = () => {
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [rawDoctors, setRawDoctors] = useState<AssignedDoctor[]>([]);
   const [rawActivities, setRawActivities] = useState<NormalizedActivity[]>([]);
+  const [previousActivities, setPreviousActivities] = useState<NormalizedActivity[]>([]);
   const [reportingPeriod, setReportingPeriod] = useState<ReportingPeriod>({ month: 'August', year: 2026 });
   const [employeeName, setEmployeeName] = useState<string>('Paresh');
   const [currentMode, setCurrentMode] = useState<AnalysisMode>('single');
@@ -54,9 +55,10 @@ export const App: React.FC = () => {
     period: ReportingPeriod,
     emp: string,
     mode: AnalysisMode = currentMode,
-    overrides = manualOverrides
+    overrides = manualOverrides,
+    prevActs: NormalizedActivity[] = previousActivities
   ) => {
-    const res = analyzeReport(docs, acts, period, emp, overrides, mode);
+    const res = analyzeReport(docs, acts, period, emp, overrides, mode, prevActs);
     setAnalysis(res);
   };
 
@@ -65,15 +67,18 @@ export const App: React.FC = () => {
     dailyResult: ParseDailyReportResult,
     period: ReportingPeriod,
     emp: string,
-    mode: AnalysisMode
+    mode: AnalysisMode,
+    previousDailyResult?: ParseDailyReportResult | null
   ) => {
+    const prevActs = mode === 'single' ? (previousDailyResult?.activities || []) : [];
     setRawDoctors(doctorsResult.doctors);
     setRawActivities(dailyResult.activities);
+    setPreviousActivities(prevActs);
     setReportingPeriod(period);
     setEmployeeName(emp);
     setCurrentMode(mode);
     setManualOverrides({});
-    runAnalysis(doctorsResult.doctors, dailyResult.activities, period, emp, mode, {});
+    runAnalysis(doctorsResult.doctors, dailyResult.activities, period, emp, mode, {}, prevActs);
     setActiveTab(mode === 'six_months' ? 'MATRIX' : 'OVERVIEW');
   };
 
@@ -88,11 +93,12 @@ export const App: React.FC = () => {
       const emp = 'Paresh';
       setRawDoctors(doctorsResult.doctors);
       setRawActivities(dailyResult.activities);
+      setPreviousActivities([]);
       setReportingPeriod(period);
       setEmployeeName(emp);
       setCurrentMode('single');
       setManualOverrides({});
-      runAnalysis(doctorsResult.doctors, dailyResult.activities, period, emp, 'single', {});
+      runAnalysis(doctorsResult.doctors, dailyResult.activities, period, emp, 'single', {}, []);
       setActiveTab('OVERVIEW');
     } catch (err: any) {
       alert(`Error loading sample data: ${err.message}`);
@@ -105,6 +111,7 @@ export const App: React.FC = () => {
     setAnalysis(null);
     setRawDoctors([]);
     setRawActivities([]);
+    setPreviousActivities([]);
     setManualOverrides({});
   };
 
@@ -115,7 +122,7 @@ export const App: React.FC = () => {
       [activityId]: { activityId, action: 'confirm' },
     };
     setManualOverrides(updated);
-    runAnalysis(rawDoctors, rawActivities, reportingPeriod, employeeName, currentMode, updated);
+    runAnalysis(rawDoctors, rawActivities, reportingPeriod, employeeName, currentMode, updated, previousActivities);
   };
 
   const handleRejectMatch = (activityId: string) => {
@@ -124,7 +131,7 @@ export const App: React.FC = () => {
       [activityId]: { activityId, action: 'reject' },
     };
     setManualOverrides(updated);
-    runAnalysis(rawDoctors, rawActivities, reportingPeriod, employeeName, currentMode, updated);
+    runAnalysis(rawDoctors, rawActivities, reportingPeriod, employeeName, currentMode, updated, previousActivities);
   };
 
   const handleAssignDoctor = (activityId: string, doctorId: string) => {
@@ -133,7 +140,7 @@ export const App: React.FC = () => {
       [activityId]: { activityId, action: 'assign', assignedDoctorId: doctorId },
     };
     setManualOverrides(updated);
-    runAnalysis(rawDoctors, rawActivities, reportingPeriod, employeeName, currentMode, updated);
+    runAnalysis(rawDoctors, rawActivities, reportingPeriod, employeeName, currentMode, updated, previousActivities);
   };
 
   return (
